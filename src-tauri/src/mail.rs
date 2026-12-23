@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const KEYRING_SERVICE: &str = "penguin-mail";
@@ -270,7 +270,99 @@ pub fn delete_password(address: &str) {
 
 // ---------------------------------------------------------------- 连接与长连接池
 
-type Session = imap::Session<native_tls::TlsStream<std::net::TcpStream>>;
+/// 极薄的 IMAP 流包装器：
+/// `imap-proto 0.10` 不认识 RFC 2971 的 `* ID (...)` 响应，直接解析会导致早退并在流里残留
+/// 上一条命令的 `aN OK` 行，进而使下一条命令触发 `assert_eq!(tag, match_tag)` panic。
+/// 仅在发送网易系 `ID` 握手期间置位 `filter_id` 把 `* ID ...` 替换为 `* OK id\r\n`，
+/// 平时关闭时零缓冲直接透传底层流。
+struct IdFilterStream<T> {
+    inner: T,
+    filter_id: Arc<AtomicBool>,
+    pending: Vec<u8>,
+    pos: usize,
+}
+
+impl<T> IdFilterStream<T> {
+    fn new(inner: T) -> (Self, Arc<AtomicBool>) {
+        let flag = Arc::new(AtomicBool::new(false));
+        (Self { inner, filter_id: flag.clone(), pending: Vec::new(), pos: 0 }, flag)
+    }
+}
+
+impl<T: Read> Read for IdFilterStream<T> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos < self.pending.len() {
+            let n = (self.pending.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.pending[self.pos..self.pos + n]);
+            self.pos += n;
+            if self.pos == self.pending.len() {
+                self.pending.clear();
+                self.pos = 0;
+            }
+            return Ok(n);
+        }
+        if !self.filter_id.load(Ordering::Relaxed) {
+            return self.inner.read(buf);
+        }
+        // 仅在 ID 握手这 1~2 行期间按行读取并过滤 `* ID ...`
+        let mut line = Vec::with_capacity(128);
+        let mut byte = [0u8; 1];
+        loop {
+            match self.inner.read(&mut byte)? {
+                0 => break,
+                _ => {
+                    line.push(byte[0]);
+                    if byte[0] == b'\n' || line.len() >= 8192 {
+                        break;
+                    }
+                }
+            }
+        }
+        if line.is_empty() {
+            return Ok(0);
+        }
+        let is_untagged_id = line.len() >= 4
+            && line[0] == b'*'
+            && line[1] == b' '
+            && line[2].eq_ignore_ascii_case(&b'i')
+            && line[3].eq_ignore_ascii_case(&b'd')
+            && line.get(4).is_none_or(|b| matches!(b, b' ' | b'\r' | b'\n'));
+        self.pending = if is_untagged_id { b"* OK id\r\n".to_vec() } else { line };
+        self.pos = 0;
+        let n = self.pending.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.pending[..n]);
+        self.pos = n;
+        if self.pos == self.pending.len() {
+            self.pending.clear();
+            self.pos = 0;
+        }
+        Ok(n)
+    }
+}
+
+impl<T: Write> Write for IdFilterStream<T> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<T: imap::extensions::idle::SetReadTimeout> imap::extensions::idle::SetReadTimeout for IdFilterStream<T> {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::error::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+}
+
+type Session = imap::Session<IdFilterStream<native_tls::TlsStream<std::net::TcpStream>>>;
+
+/// 只有服务器明确返回了 tagged `NO` 或 `BAD` 时，TCP 响应流才保证干净对齐、可安全在同一连接上发下一条命令；
+/// 遇到 `Parse`/`Io`/`ConnectionLost` 时流中可能残留上一条命令的 tag，必须丢弃该连接。
+fn is_stream_clean_err(e: &imap::Error) -> bool {
+    matches!(e, imap::Error::No(_) | imap::Error::Bad(_))
+}
 
 /// 复用的 IMAP 会话：避免每次点击、标已读、轮询都重做 DNS + TCP + TLS + LOGIN + LIST
 struct PooledSession {
@@ -287,6 +379,8 @@ const POOL_PING_AFTER: Duration = Duration::from_secs(25);
 static POOL: LazyLock<Mutex<HashMap<String, Vec<PooledSession>>>> = LazyLock::new(Default::default);
 /// 按账号缓存 kind -> 真实服务器文件夹名（一次 LIST 填满所有标准文件夹，后续零 LIST 开销）
 static FOLDER_CACHE: LazyLock<Mutex<HashMap<String, HashMap<String, String>>>> = LazyLock::new(Default::default);
+/// 运行期发现 CONDSTORE 解析异常的账号，自动降级为标准 SELECT，不再重复触发脏流重连
+static NO_CONDSTORE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// 账号移除或密码更新时清空其长连接和文件夹缓存
 pub fn evict_account(account_id: &str) {
@@ -296,9 +390,10 @@ pub fn evict_account(account_id: &str) {
         }
     }
     FOLDER_CACHE.lock().unwrap().remove(account_id);
+    NO_CONDSTORE.lock().unwrap().remove(account_id);
 }
 
-fn imap_login(cfg: &AccountConfig, password: &str) -> Result<Session, String> {
+fn imap_login(cfg: &AccountConfig, password: &str) -> Result<(Session, Arc<AtomicBool>), String> {
     let tls = native_tls::TlsConnector::builder()
         .build()
         .map_err(|e| format!("TLS 初始化失败：{e}"))?;
@@ -319,18 +414,24 @@ fn imap_login(cfg: &AccountConfig, password: &str) -> Result<Session, String> {
     let _ = tcp.set_nodelay(true);
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(60)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(60)));
-    let stream = tls.connect(&cfg.imap_host, tcp).map_err(|e| fail(e.to_string()))?;
+    let tls_stream = tls.connect(&cfg.imap_host, tcp).map_err(|e| fail(e.to_string()))?;
+    let (stream, filter_id) = IdFilterStream::new(tls_stream);
     let mut client = imap::Client::new(stream);
     client.read_greeting().map_err(|e| fail(e.to_string()))?;
-    client
+    let session = client
         .login(&cfg.address, password)
-        .map_err(|(e, _)| format!("登录失败，请检查授权码是否正确、是否已开启 IMAP 服务：{e}"))
+        .map_err(|(e, _)| format!("登录失败，请检查授权码是否正确、是否已开启 IMAP 服务：{e}"))?;
+    Ok((session, filter_id))
 }
 
-fn read_caps<T: Read + Write>(s: &mut imap::Session<T>) -> HashSet<String> {
+fn read_caps<T: Read + Write>(s: &mut imap::Session<T>, account_id: &str) -> HashSet<String> {
     let mut out = HashSet::new();
+    let skip_condstore = NO_CONDSTORE.lock().unwrap().contains(account_id);
     if let Ok(caps) = s.capabilities() {
-        for cap in ["MOVE", "UIDPLUS", "IDLE", "CONDSTORE", "ID"] {
+        for cap in ["MOVE", "UIDPLUS", "IDLE", "CONDSTORE"] {
+            if cap == "CONDSTORE" && skip_condstore {
+                continue;
+            }
             if caps.has_str(cap) {
                 out.insert(cap.to_string());
             }
@@ -339,12 +440,21 @@ fn read_caps<T: Read + Write>(s: &mut imap::Session<T>) -> HashSet<String> {
     out
 }
 
-/// 163/126/yeah.net 等网易系 IMAP 服务器要求发送 RFC 2971 ID，否则 SELECT 会报 Unsafe Login
-fn maybe_send_id<T: Read + Write>(s: &mut imap::Session<T>, host: &str, caps: &HashSet<String>) {
+/// 仅对 163/126/yeah.net 等网易系 IMAP 服务器发送 RFC 2971 ID（其他主流邮箱无需发 ID，避免多余 RTT 与兼容风险）；
+/// 发送期间打开 `filter_id` 过滤 `* ID (...)` 行，防止 `imap-proto 0.10` 解析早退导致流错位。
+fn maybe_send_id<T: Read + Write>(s: &mut imap::Session<T>, filter_id: &AtomicBool, host: &str) -> Result<(), String> {
     let lower = host.to_ascii_lowercase();
     let netease = lower.ends_with("163.com") || lower.ends_with("126.com") || lower.ends_with("yeah.net");
-    if netease || caps.contains("ID") {
-        let _ = s.run_command_and_check_ok(r#"ID ("name" "Penguin Mail" "version" "0.4.0" "vendor" "Penguin Mail")"#);
+    if !netease {
+        return Ok(());
+    }
+    filter_id.store(true, Ordering::Relaxed);
+    let res = s.run_command_and_check_ok(r#"ID ("name" "Penguin Mail" "version" "0.4.0" "vendor" "Penguin Mail")"#);
+    filter_id.store(false, Ordering::Relaxed);
+    match res {
+        Ok(()) => Ok(()),
+        Err(ref e) if is_stream_clean_err(e) => Ok(()),
+        Err(e) => Err(format!("网易邮箱 ID 握手失败：{e}")),
     }
 }
 
@@ -385,7 +495,14 @@ fn push_session(account_id: &str, mut ps: PooledSession) {
     }
 }
 
-/// 从连接池借出一个 IMAP 会话执行操作；若复用连接恰好被对端断开，透明重连重试一次
+fn open_fresh_session(cfg: &AccountConfig, password: &str) -> Result<PooledSession, String> {
+    let (mut session, filter_id) = imap_login(cfg, password)?;
+    let caps = read_caps(&mut session, &cfg.id);
+    maybe_send_id(&mut session, &filter_id, &cfg.imap_host)?;
+    Ok(PooledSession { session, caps, selected: None, last_used: Instant::now() })
+}
+
+/// 从连接池借出一个 IMAP 会话执行操作；若复用连接断开或扩展命令触发流污染自动降级重连重试一次
 fn with_session<T>(
     cfg: &AccountConfig,
     password: &str,
@@ -393,29 +510,25 @@ fn with_session<T>(
 ) -> Result<T, String> {
     let (mut ps, reused) = match pop_session(&cfg.id) {
         Some(ps) => (ps, true),
-        None => {
-            let mut session = imap_login(cfg, password)?;
-            let caps = read_caps(&mut session);
-            maybe_send_id(&mut session, &cfg.imap_host, &caps);
-            (PooledSession { session, caps, selected: None, last_used: Instant::now() }, false)
-        }
+        None => (open_fresh_session(cfg, password)?, false),
     };
+    let had_condstore = ps.caps.contains("CONDSTORE");
     match f(&mut ps.session, &ps.caps, &mut ps.selected) {
         Ok(val) => {
             push_session(&cfg.id, ps);
             Ok(val)
         }
-        Err(first_err) if reused => {
-            // 复用的长连接可能被服务器空闲断开，自动建立新连接重试一次
-            let mut session = imap_login(cfg, password).map_err(|_| first_err)?;
-            let caps = read_caps(&mut session);
-            maybe_send_id(&mut session, &cfg.imap_host, &caps);
-            let mut fresh = PooledSession { session, caps, selected: None, last_used: Instant::now() };
+        Err(first_err) => {
+            let condstore_disabled_now = had_condstore && NO_CONDSTORE.lock().unwrap().contains(&cfg.id);
+            if !reused && !condstore_disabled_now {
+                return Err(first_err);
+            }
+            // 丢弃旧/脏连接，建立全新干净连接重试一次
+            let mut fresh = open_fresh_session(cfg, password).map_err(|_| first_err)?;
             let val = f(&mut fresh.session, &fresh.caps, &mut fresh.selected)?;
             push_session(&cfg.id, fresh);
             Ok(val)
         }
-        Err(err) => Err(err),
     }
 }
 
@@ -432,7 +545,7 @@ fn smtp_transport(cfg: &AccountConfig, password: &str) -> Result<SmtpTransport, 
 
 /// 测试 IMAP 与 SMTP 是否都能登录
 pub fn test_connection(cfg: &AccountConfig, password: &str) -> Result<(), String> {
-    let mut s = imap_login(cfg, password)?;
+    let (mut s, _) = imap_login(cfg, password)?;
     let _ = s.logout();
     smtp_transport(cfg, password)?
         .test_connection()
@@ -1038,11 +1151,25 @@ fn parse_select_meta(raw: &[u8]) -> SelectMeta {
     m
 }
 
-fn select_with_meta<T: Read + Write>(s: &mut imap::Session<T>, folder_name: &str, condstore: bool) -> Result<SelectMeta, String> {
+fn select_with_meta<T: Read + Write>(
+    s: &mut imap::Session<T>,
+    account_id: Option<&str>,
+    folder_name: &str,
+    condstore: bool,
+) -> Result<SelectMeta, String> {
     if condstore {
         let cmd = format!("SELECT {} (CONDSTORE)", quote_mailbox(folder_name));
-        if let Ok(raw) = s.run_command_and_read_response(&cmd) {
-            return Ok(parse_select_meta(&raw));
+        match s.run_command_and_read_response(&cmd) {
+            Ok(raw) => return Ok(parse_select_meta(&raw)),
+            Err(ref e) if is_stream_clean_err(e) => {
+                // 服务器明确拒绝了 CONDSTORE 参数，响应流干净，可安全在同一连接回退标准 SELECT
+            }
+            Err(e) => {
+                if let Some(id) = account_id {
+                    NO_CONDSTORE.lock().unwrap().insert(id.to_string());
+                }
+                return Err(format!("打开文件夹失败（CONDSTORE）：{e}"));
+            }
         }
     }
     let mb = s.select(folder_name).map_err(|e| format!("打开文件夹失败：{e}"))?;
@@ -1089,6 +1216,7 @@ fn parse_flag_deltas(raw: &[u8]) -> Vec<(u32, bool, bool)> {
 /// 4) 正常窗口同步：小邮件批量 BODY.PEEK[]，大邮件走 BODYSTRUCTURE 跳过附件
 fn sync_in_session<T: Read + Write>(
     s: &mut imap::Session<T>,
+    account_id: Option<&str>,
     caps: &HashSet<String>,
     folder_name: &str,
     kind: &str,
@@ -1097,7 +1225,7 @@ fn sync_in_session<T: Read + Write>(
     known: &HashSet<u32>,
 ) -> Result<Option<FolderSync>, String> {
     let has_condstore = caps.contains("CONDSTORE");
-    let meta = select_with_meta(s, folder_name, has_condstore)?;
+    let meta = select_with_meta(s, account_id, folder_name, has_condstore)?;
     let (total, uidvalidity, uidnext, highest_modseq) = (meta.exists, meta.uidvalidity, meta.uidnext, meta.highest_modseq);
 
     if total == 0 {
@@ -1126,17 +1254,28 @@ fn sync_in_session<T: Read + Write>(
             && hint.uidnext == uidnext
         {
             let cmd = format!("UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE {})", hint.highest_modseq);
-            if let Ok(raw) = s.run_command_and_read_response(&cmd) {
-                let deltas = parse_flag_deltas(&raw);
-                return Ok(Some(FolderSync {
-                    uidvalidity,
-                    total,
-                    uidnext,
-                    highest_modseq,
-                    flag_deltas_only: true,
-                    window: deltas,
-                    fresh: vec![],
-                }));
+            match s.run_command_and_read_response(&cmd) {
+                Ok(raw) => {
+                    let deltas = parse_flag_deltas(&raw);
+                    return Ok(Some(FolderSync {
+                        uidvalidity,
+                        total,
+                        uidnext,
+                        highest_modseq,
+                        flag_deltas_only: true,
+                        window: deltas,
+                        fresh: vec![],
+                    }));
+                }
+                Err(ref e) if is_stream_clean_err(e) => {
+                    // 服务器明确拒绝 CHANGEDSINCE，响应流干净，继续走下方全窗口同步
+                }
+                Err(e) => {
+                    if let Some(id) = account_id {
+                        NO_CONDSTORE.lock().unwrap().insert(id.to_string());
+                    }
+                    return Err(format!("读取增量标记失败：{e}"));
+                }
             }
         }
         // 快路径 3：非 CONDSTORE 服务器后台轮询（如 QQ/163），UIDNEXT + EXISTS 未变且 5 分钟内核对过标记 → 零流量跳过
@@ -1223,7 +1362,7 @@ pub fn sync_folder(
 ) -> Result<Option<FolderSync>, String> {
     with_session(cfg, password, |s, caps, selected| {
         let folder_name = resolve_folder_cached(&cfg.id, s, kind)?;
-        let res = sync_in_session(s, caps, &folder_name, kind, limit, hint, known);
+        let res = sync_in_session(s, Some(&cfg.id), caps, &folder_name, kind, limit, hint, known);
         if res.is_ok() {
             *selected = Some(folder_name);
         } else {
@@ -1299,9 +1438,11 @@ fn search_in_session<T: Read + Write>(
     s.select(folder_name).map_err(|e| format!("打开文件夹失败：{e}"))?;
     let (expr, non_ascii) = build_imap_search_query(query);
     let uids_set = if non_ascii {
-        s.uid_search(format!("CHARSET UTF-8 {expr}"))
-            .or_else(|_| s.uid_search(&expr))
-            .map_err(|e| format!("服务器搜索失败：{e}"))?
+        match s.uid_search(format!("CHARSET UTF-8 {expr}")) {
+            Ok(v) => v,
+            Err(ref e) if is_stream_clean_err(e) => s.uid_search(&expr).map_err(|e| format!("服务器搜索失败：{e}"))?,
+            Err(e) => return Err(format!("服务器搜索失败：{e}")),
+        }
     } else {
         s.uid_search(&expr).map_err(|e| format!("服务器搜索失败：{e}"))?
     };
@@ -1749,9 +1890,8 @@ pub fn watch_inbox(
     stop: &AtomicBool,
     on_change: impl Fn(),
 ) -> Result<(), String> {
-    let mut s = imap_login(cfg, password)?;
-    let caps = read_caps(&mut s);
-    maybe_send_id(&mut s, &cfg.imap_host, &caps);
+    let (mut s, filter_id) = imap_login(cfg, password)?;
+    maybe_send_id(&mut s, &filter_id, &cfg.imap_host)?;
     s.select("INBOX").map_err(|e| format!("打开收件箱失败：{e}"))?;
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -2057,6 +2197,7 @@ mod tests {
                         _ => format!("{tag} OK done\r\n"),
                     },
                     Some("EXPUNGE") => format!("* 1 EXPUNGE\r\n{tag} OK done\r\n"),
+                    Some("NOOP") => format!("{tag} OK NOOP completed\r\n"),
                     Some("LOGOUT") => {
                         let _ = w.write_all(format!("* BYE bye\r\n{tag} OK logout\r\n").as_bytes());
                         break;
@@ -2081,7 +2222,7 @@ mod tests {
     fn run_delete(caps: &'static str, reject_move: bool, kind: &str) -> (Result<(), String>, Vec<String>) {
         let (port, log, h) = spawn_server(caps, reject_move);
         let mut s = connect(port);
-        let c = read_caps(&mut s);
+        let c = read_caps(&mut s, "test");
         let from = resolve_folder(&mut s, kind).unwrap();
         let target = delete_target(kind).map(|k| resolve_folder(&mut s, k).unwrap());
         let r = move_in_session(&mut s, &c, &from, target.as_deref(), &[5]);
@@ -2148,7 +2289,7 @@ mod tests {
         let (port, log, h) = spawn_server("", false);
         let mut s = connect(port);
         let hint = SyncHint { uidvalidity: validity, ..Default::default() };
-        let r = sync_in_session(&mut s, &HashSet::new(), "INBOX", "inbox", limit, &hint, &known.iter().copied().collect())
+        let r = sync_in_session(&mut s, None, &HashSet::new(), "INBOX", "inbox", limit, &hint, &known.iter().copied().collect())
             .unwrap()
             .unwrap();
         let _ = s.logout();
@@ -2158,11 +2299,31 @@ mod tests {
     }
 
     #[test]
+    fn id_handshake_with_untagged_id_response_does_not_desync_tags() {
+        let (port, log, h) = spawn_server("ID", false);
+        let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (stream, filter_id) = IdFilterStream::new(tcp);
+        let mut s = imap::Client::new(stream).login("u", "p").map_err(|e| e.0).unwrap();
+        let _ = read_caps(&mut s, "netease-test");
+        // 非网易域名跳过 ID，不发多余命令
+        maybe_send_id(&mut s, &filter_id, "imap.qq.com").unwrap();
+        // 网易域名发 ID：服务器回复 `* ID (...)` + `a3 OK`，经 IdFilterStream 平滑消费后下一条 a4 命令不 panic
+        maybe_send_id(&mut s, &filter_id, "imap.163.com").unwrap();
+        s.select("INBOX").unwrap();
+        s.noop().unwrap();
+        let _ = s.logout();
+        h.join().unwrap();
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(cmds.iter().filter(|c| c.starts_with("ID ")).count(), 1, "{cmds:#?}");
+        assert!(cmds.iter().any(|c| c == "NOOP"), "{cmds:#?}");
+    }
+
+    #[test]
     fn condstore_skips_unchanged_and_uses_changedsince_for_flag_deltas() {
         // 1. HIGHESTMODSEQ 完全一致 → 零 FETCH 直接跳过
         let (port, log, h) = spawn_server("CONDSTORE", false);
         let mut s = connect(port);
-        let caps = read_caps(&mut s);
+        let caps = read_caps(&mut s, "condstore-test");
         let unchanged_hint = SyncHint {
             uidvalidity: Some(1),
             total: 3,
@@ -2170,7 +2331,7 @@ mod tests {
             highest_modseq: 42,
             ..Default::default()
         };
-        assert!(sync_in_session(&mut s, &caps, "INBOX", "inbox", 100, &unchanged_hint, &HashSet::from([11, 12, 13])).unwrap().is_none());
+        assert!(sync_in_session(&mut s, None, &caps, "INBOX", "inbox", 100, &unchanged_hint, &HashSet::from([11, 12, 13])).unwrap().is_none());
         let _ = s.logout();
         h.join().unwrap();
         let cmds = log.lock().unwrap().clone();
@@ -2179,7 +2340,7 @@ mod tests {
         // 2. HIGHESTMODSEQ 推进（30 -> 42）但 total & uidnext 相同 → 只发 CHANGEDSINCE
         let (port, log, h) = spawn_server("CONDSTORE", false);
         let mut s = connect(port);
-        let caps = read_caps(&mut s);
+        let caps = read_caps(&mut s, "condstore-test");
         let delta_hint = SyncHint {
             uidvalidity: Some(1),
             total: 3,
@@ -2187,7 +2348,7 @@ mod tests {
             highest_modseq: 30,
             ..Default::default()
         };
-        let sync = sync_in_session(&mut s, &caps, "INBOX", "inbox", 100, &delta_hint, &HashSet::from([11, 12, 13]))
+        let sync = sync_in_session(&mut s, None, &caps, "INBOX", "inbox", 100, &delta_hint, &HashSet::from([11, 12, 13]))
             .unwrap()
             .unwrap();
         assert!(sync.flag_deltas_only);
@@ -2211,7 +2372,7 @@ mod tests {
             quick: true,
             ..Default::default()
         };
-        assert!(sync_in_session(&mut s, &HashSet::new(), "INBOX", "inbox", 100, &hint, &HashSet::from([11, 12, 13])).unwrap().is_none());
+        assert!(sync_in_session(&mut s, None, &HashSet::new(), "INBOX", "inbox", 100, &hint, &HashSet::from([11, 12, 13])).unwrap().is_none());
         // 服务器端历史搜索：只补拉本地还没有的 UID 11（13 已在 known 里）
         let (matched, fetched) = search_in_session(&mut s, "INBOX", "inbox", "from:boss 报表", &HashSet::from([13]), 40).unwrap();
         assert_eq!(matched, vec![13, 11]);
@@ -2249,7 +2410,7 @@ mod tests {
     fn large_mail_skips_attachment_during_sync_and_fetches_single_section_on_demand() {
         let (port, log, h) = spawn_server_ex("", false, true);
         let mut s = connect(port);
-        let r = sync_in_session(&mut s, &HashSet::new(), "INBOX", "inbox", 1, &SyncHint::default(), &HashSet::new())
+        let r = sync_in_session(&mut s, None, &HashSet::new(), "INBOX", "inbox", 1, &SyncHint::default(), &HashSet::new())
             .unwrap()
             .unwrap();
         assert_eq!(r.fresh.len(), 1);
@@ -2294,7 +2455,7 @@ mod tests {
     fn batch_move_uses_one_command_and_splits_long_sets() {
         let (port, log, h) = spawn_server("MOVE", false);
         let mut s = connect(port);
-        let c = read_caps(&mut s);
+        let c = read_caps(&mut s, "move-test");
         let uids: Vec<u32> = (1..=150).collect();
         move_in_session(&mut s, &c, "INBOX", Some("Deleted Messages"), &uids).unwrap();
         let _ = s.logout();
