@@ -220,7 +220,7 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
   return (
     <div
       onClick={onClose}
-      className={`fade fixed inset-0 z-30 flex items-start justify-center bg-black/35 px-4 pt-[14vh] backdrop-blur-xs ${closing ? 'closing' : ''}`}
+      className={`fade fixed inset-0 z-30 flex items-start justify-center bg-black/45 px-4 pt-[14vh] backdrop-blur-sm ${closing ? 'closing' : ''}`}
     >
       <div
         role="dialog"

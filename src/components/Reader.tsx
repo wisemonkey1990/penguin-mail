@@ -48,7 +48,12 @@ function FocusBar() {
   const query = useStore((s) => s.query)
   const back = useStore((s) => s.back)
   const step = useStore((s) => s.step)
-  const { list, index } = useStore(useShallow(position))
+  const { total, index } = useStore(
+    useShallow((s) => {
+      const p = position(s)
+      return { total: p.list.length, index: p.index }
+    }),
+  )
   const nav = 'rounded-lg p-2 text-muted hover:bg-hover disabled:opacity-30 disabled:hover:bg-transparent'
   return (
     <div className="fade-in flex h-12 shrink-0 items-center gap-1 border-b border-line px-3">
@@ -56,12 +61,12 @@ function FocusBar() {
         <ArrowLeft size={16} /> {query.trim() ? '搜索结果' : folderName[folder]}
       </button>
       <span className="ml-auto mr-2 text-xs tabular-nums text-muted">
-        {index + 1} / {list.length}
+        {index + 1} / {total}
       </span>
       <button onClick={() => step(-1)} disabled={index <= 0} title="上一封（K）" aria-label="上一封" className={nav}>
         <ChevronUp size={18} />
       </button>
-      <button onClick={() => step(1)} disabled={index >= list.length - 1} title="下一封（J）" aria-label="下一封" className={nav}>
+      <button onClick={() => step(1)} disabled={index >= total - 1} title="下一封（J）" aria-label="下一封" className={nav}>
         <ChevronDown size={18} />
       </button>
     </div>
@@ -542,7 +547,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   {aiDrafting ? <Loader2 size={17} className="animate-spin text-accent" /> : <Wand2 size={17} />}
                 </button>
                 {aiReplyOpen && (
-                  <div className="float-in absolute left-0 top-full z-20 mt-1 w-64 rounded-xl border border-line bg-panel p-2 shadow-2xl">
+                  <div className="float-in absolute right-0 top-full z-20 mt-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-2 shadow-2xl">
                     <div className="px-2 py-1 text-[11px] font-medium text-muted">AI 根据上下文起草回复</div>
                     {(
                       [

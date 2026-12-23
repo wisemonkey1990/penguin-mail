@@ -235,7 +235,7 @@ function RulesSection() {
 
       <div className="rounded-xl border border-line bg-bg/40 p-3.5">
         <div className="mb-2.5 text-xs font-semibold">新建自动分拣规则</div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1.35fr]">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -257,7 +257,7 @@ function RulesSection() {
             <input
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="关键字，如 github.com 或 发票"
+              placeholder="关键词，如 github.com / 发票"
               className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
             />
           ) : (
@@ -363,7 +363,7 @@ function TemplatesSection() {
           <div key={t.id} className="flex items-start gap-2 rounded-xl border border-line px-3 py-2">
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold">{t.name}</div>
-              <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-xs text-muted">{t.body}</div>
+              <div className="mt-0.5 truncate text-xs text-muted">{t.body.replace(/\s+/g, ' ')}</div>
             </div>
             <button onClick={() => remove(t.id)} title="删除模板" className="rounded p-1 text-muted hover:bg-danger/10 hover:text-danger">
               <Trash2 size={14} />

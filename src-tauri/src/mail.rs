@@ -475,6 +475,7 @@ fn resolve_folder_map<T: Read + Write>(s: &mut imap::Session<T>) -> Result<HashM
     Ok(out)
 }
 
+#[cfg(test)]
 fn resolve_folder<T: Read + Write>(s: &mut imap::Session<T>, kind: &str) -> Result<String, String> {
     if kind == "inbox" {
         return Ok("INBOX".into());
@@ -571,6 +572,7 @@ fn replace_cid(html: &str, cid: &str, data_uri: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn parse_message(uid: u32, folder: &str, flags: &[imap::types::Flag], raw: &[u8]) -> Option<MailItem> {
     parse_message_with_date(uid, folder, flags, raw, None)
 }

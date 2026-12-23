@@ -69,6 +69,7 @@ pub struct RuleOutcome {
     pub mute: bool,
 }
 
+#[cfg(test)]
 impl RuleOutcome {
     pub fn has_any(&self) -> bool {
         !self.matched_rules.is_empty() && (self.mark_read || self.star || self.move_to.is_some() || self.mute)
