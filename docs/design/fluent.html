@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Penguin Mail · Windows 原生设计稿</title>
+<style>
+  /* ===== 设计 token（WinUI 3 / Fluent 2）===== */
+  :root {
+    --accent: #0067c0; --accent-hover: #1975c5; --accent-text: #fff;
+    --accent-soft: rgba(0,103,192,.10);
+    --mica: #e9eef3;                 /* Windows 11 Mica（浅色，带一点桌面壁纸色） */
+    --mica-alt: #e2e8ee;
+    --layer: #fbfbfc; --layer-2: #ffffff;
+    --stroke: rgba(0,0,0,.08); --stroke-strong: rgba(0,0,0,.14);
+    --text: #1a1a1a; --text-2: #5d5d5d; --text-3: #8a8a8a;
+    --hover: rgba(0,0,0,.04); --press: rgba(0,0,0,.065); --selected: rgba(0,0,0,.055);
+    --shadow-flyout: 0 8px 16px rgba(0,0,0,.14), 0 0 2px rgba(0,0,0,.12);
+    --shadow-window: 0 32px 64px rgba(0,0,0,.28), 0 0 8px rgba(0,0,0,.2);
+    --danger: #c42b1c; --ok: #0f7b0f;
+    --ease: cubic-bezier(0,0,0,1);
+    --font: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  }
+  body.dark {
+    --accent: #60cdff; --accent-hover: #4cc2f5; --accent-text: #00263a;
+    --accent-soft: rgba(96,205,255,.14);
+    --mica: #202124; --mica-alt: #1b1c1f;
+    --layer: #2a2b2e; --layer-2: #303134;
+    --stroke: rgba(255,255,255,.07); --stroke-strong: rgba(255,255,255,.13);
+    --text: #f5f5f5; --text-2: #b8b8b8; --text-3: #8b8b8b;
+    --hover: rgba(255,255,255,.055); --press: rgba(255,255,255,.04); --selected: rgba(255,255,255,.07);
+    --shadow-flyout: 0 8px 16px rgba(0,0,0,.5), 0 0 2px rgba(0,0,0,.5);
+    --danger: #ff99a4; --ok: #6ccb5f;
+  }
+  /* Windows 10 降级：没有 Mica，用纯色 */
+  body.win10 { --mica: #f3f3f3; --mica-alt: #ececec; }
+  body.win10.dark { --mica: #202020; --mica-alt: #1c1c1c; }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body { font-family: var(--font); font-size: 14px; color: var(--text); background: #5b7aa0 linear-gradient(135deg,#6f93bd,#3d5a80 55%,#2a3f5f); overflow: hidden; }
+  body.dark { background: #0d1626 linear-gradient(135deg,#1a2a44,#0b1220 60%,#06090f); }
+
+  .win { position: absolute; inset: 24px 28px; border-radius: 8px; background: var(--mica); border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-window); overflow: hidden; display: flex; flex-direction: column; }
+
+  /* ===== 标题栏 ===== */
+  .titlebar { height: 40px; flex: none; display: flex; align-items: center; padding-left: 12px; position: relative; }
+  .app-id { display: flex; align-items: center; gap: 10px; width: 236px; font-size: 12px; color: var(--text); }
+  .app-id .logo { width: 16px; height: 16px; border-radius: 4px; background: var(--accent); display: grid; place-items: center; }
+  .app-id .logo svg { width: 11px; height: 11px; stroke: var(--accent-text); }
+  .search { position: absolute; left: 50%; transform: translateX(-50%); width: 420px; height: 30px; border-radius: 4px; background: var(--layer-2); border: 1px solid var(--stroke); border-bottom-color: var(--stroke-strong); display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--text-3); font-size: 13px; }
+  .search svg { width: 14px; height: 14px; stroke: var(--text-2); }
+  .search kbd { margin-left: auto; font: 11px var(--font); color: var(--text-3); border: 1px solid var(--stroke); padding: 0 5px; border-radius: 3px; }
+  .caption { margin-left: auto; display: flex; height: 100%; }
+  .caption span { width: 46px; display: grid; place-items: center; color: var(--text); }
+  .caption span:hover { background: var(--hover); }
+  .caption span:last-child:hover { background: #c42b1c; color: #fff; }
+  .caption svg { width: 10px; height: 10px; stroke: currentColor; fill: none; stroke-width: 1; }
+
+  /* ===== 主体三栏 ===== */
+  .body { flex: 1; display: flex; min-height: 0; padding: 0 0 0 0; }
+  .nav { width: 248px; flex: none; padding: 4px 8px 8px; display: flex; flex-direction: column; }
+  .acct { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px; margin-bottom: 8px; }
+  .acct:hover { background: var(--hover); }
+  .acct .pic { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--accent-text); display: grid; place-items: center; font-weight: 600; font-size: 13px; }
+  .acct b { font-weight: 600; font-size: 13px; display: block; }
+  .acct small { font-size: 12px; color: var(--text-2); }
+  .acct svg { margin-left: auto; width: 12px; height: 12px; stroke: var(--text-2); fill: none; }
+  .btn-accent { height: 32px; border-radius: 4px; background: var(--accent); color: var(--accent-text); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; margin: 0 2px 10px; border: 1px solid rgba(255,255,255,.08); box-shadow: inset 0 -1px 0 rgba(0,0,0,.25); }
+  .btn-accent svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.3; }
+  .nav-item { position: relative; height: 36px; border-radius: 4px; display: flex; align-items: center; gap: 12px; padding: 0 12px; margin: 1px 0; font-size: 14px; }
+  .nav-item svg { width: 16px; height: 16px; stroke: var(--text); fill: none; stroke-width: 1.2; flex: none; }
+  .nav-item:hover { background: var(--hover); }
+  .nav-item.sel { background: var(--selected); }
+  .nav-item.sel::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+  .nav-item .n { margin-left: auto; font-size: 12px; color: var(--text-2); }
+  .nav-item.sel .n { color: var(--accent); font-weight: 600; }
+  .nav-sep { height: 1px; background: var(--stroke); margin: 8px 10px; }
+  .nav-h { font-size: 12px; color: var(--text-2); padding: 8px 12px 4px; }
+  .nav-sp { flex: 1; }
+
+  /* ===== 内容 Layer ===== */
+  .layer { flex: 1; display: flex; background: var(--layer); border-top: 1px solid var(--stroke); border-left: 1px solid var(--stroke); border-top-left-radius: 8px; min-width: 0; }
+  .list { width: 372px; flex: none; border-right: 1px solid var(--stroke); display: flex; flex-direction: column; }
+  .list-h { padding: 16px 20px 8px; display: flex; align-items: center; }
+  .list-h h1 { font-size: 20px; font-weight: 600; }
+  .list-h small { color: var(--text-2); font-size: 13px; margin-left: 10px; }
+  .list-h .icons { margin-left: auto; display: flex; gap: 2px; }
+  .ib { width: 32px; height: 32px; border-radius: 4px; display: grid; place-items: center; }
+  .ib:hover { background: var(--hover); }
+  .ib svg { width: 16px; height: 16px; stroke: var(--text); fill: none; stroke-width: 1.2; }
+  .seg { margin: 4px 20px 10px; display: inline-flex; background: var(--hover); border-radius: 4px; padding: 2px; align-self: flex-start; }
+  .seg span { padding: 3px 14px; font-size: 13px; border-radius: 3px; color: var(--text-2); }
+  .seg span.on { background: var(--layer-2); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .group { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 10px 20px 4px; }
+  .rows { overflow: hidden; padding: 0 8px; }
+  .row { position: relative; border-radius: 6px; padding: 9px 12px 10px 22px; margin: 1px 0; }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--selected); }
+  .row.unread::before { content: ""; position: absolute; left: 9px; top: 15px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+  .row .l1 { display: flex; align-items: baseline; gap: 8px; }
+  .row .from { font-size: 14px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .from { font-weight: 600; }
+  .row .time { font-size: 12px; color: var(--text-2); }
+  .row.unread .time { color: var(--accent); font-weight: 600; }
+  .row .subj { font-size: 13px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .subj { font-weight: 600; }
+  .row .snip { font-size: 12.5px; color: var(--text-2); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 6px; align-items: center; }
+  .row .snip svg { width: 12px; height: 12px; stroke: var(--text-2); fill: none; flex: none; }
+  .row .star { width: 12px; height: 12px; fill: #f2b01e; stroke: none; flex: none; }
+
+  /* ===== 阅读区 ===== */
+  .reader { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .cmd { height: 48px; display: flex; align-items: center; gap: 2px; padding: 0 14px; border-bottom: 1px solid var(--stroke); }
+  .cb { height: 32px; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .cb:hover { background: var(--hover); }
+  .cb svg { width: 16px; height: 16px; stroke: var(--text); fill: none; stroke-width: 1.2; }
+  .cb.danger svg { stroke: var(--danger); }
+  .cmd .vs { width: 1px; height: 18px; background: var(--stroke-strong); margin: 0 6px; }
+  .article { flex: 1; overflow: hidden; padding: 28px 48px; }
+  .article-in { max-width: 680px; margin: 0 auto; }
+  .article h2 { font-size: 24px; font-weight: 600; line-height: 1.3; letter-spacing: -.1px; }
+  .meta { display: flex; align-items: center; gap: 12px; margin: 18px 0 20px; padding-bottom: 18px; border-bottom: 1px solid var(--stroke); }
+  .meta .pic { width: 40px; height: 40px; border-radius: 50%; background: #8764b8; color: #fff; display: grid; place-items: center; font-weight: 600; }
+  .meta b { font-weight: 600; } .meta small { color: var(--text-2); font-size: 12.5px; display: block; margin-top: 1px; }
+  .meta .when { margin-left: auto; color: var(--text-2); font-size: 12.5px; text-align: right; }
+  .prose p { font-size: 14.5px; line-height: 1.75; margin-bottom: 14px; }
+  .prose ul { margin: 0 0 14px 20px; line-height: 1.8; font-size: 14.5px; }
+  .chips { display: flex; gap: 8px; margin-top: 20px; }
+  .chip { border: 1px solid var(--stroke-strong); border-radius: 6px; padding: 8px 12px; display: flex; gap: 10px; align-items: center; background: var(--layer-2); }
+  .chip svg { width: 18px; height: 18px; stroke: var(--accent); fill: none; stroke-width: 1.2; }
+  .chip small { color: var(--text-2); display: block; font-size: 12px; }
+  .banner { display: flex; gap: 10px; align-items: center; background: var(--accent-soft); border: 1px solid var(--stroke); border-radius: 4px; padding: 8px 12px; font-size: 13px; margin-bottom: 18px; }
+  .banner svg { width: 16px; height: 16px; stroke: var(--accent); fill: none; }
+  .banner u { margin-left: auto; color: var(--accent); text-decoration: none; font-weight: 600; }
+
+  /* ===== 写信浮层 ===== */
+  .compose { position: absolute; right: 40px; bottom: 14px; width: 640px; height: 560px; border-radius: 8px; background: color-mix(in srgb, var(--layer-2) 92%, transparent); backdrop-filter: blur(30px); border: 1px solid var(--stroke-strong); box-shadow: var(--shadow-flyout); display: flex; flex-direction: column; overflow: hidden; }
+  .compose .ch { height: 40px; display: flex; align-items: center; padding: 0 6px 0 16px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--stroke); cursor: move; }
+  .compose .ch .ib { margin-left: 0; width: 36px; height: 30px; }
+  .compose .ch .sp { flex: 1; }
+  .field { display: flex; align-items: center; min-height: 40px; padding: 0 16px; border-bottom: 1px solid var(--stroke); font-size: 13.5px; gap: 8px; }
+  .field label { width: 44px; color: var(--text-2); }
+  .field .tok { background: var(--accent-soft); border-radius: 12px; padding: 2px 10px 2px 4px; display: flex; gap: 6px; align-items: center; font-size: 13px; }
+  .field .tok i { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-style: normal; font-size: 11px; display: grid; place-items: center; }
+  .field .cc { margin-left: auto; color: var(--text-2); font-size: 12.5px; }
+  .tools { height: 40px; display: flex; align-items: center; padding: 0 10px; gap: 2px; border-bottom: 1px solid var(--stroke); }
+  .tools .ib { width: 30px; height: 30px; }
+  .tools .vs { width: 1px; height: 16px; background: var(--stroke-strong); margin: 0 6px; }
+  .tools b { width: 16px; text-align: center; font-size: 14px; }
+  .editor { flex: 1; padding: 16px 20px; font-size: 14.5px; line-height: 1.75; }
+  .editor .sig { color: var(--text-2); margin-top: 18px; }
+  .cf { height: 56px; display: flex; align-items: center; padding: 0 16px; gap: 10px; border-top: 1px solid var(--stroke); }
+  .cf .btn-accent { margin: 0; padding: 0 22px; }
+  .cf .st { margin-left: auto; font-size: 12px; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+  .cf .st i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+
+  /* ===== 设置 ===== */
+  .settings { flex: 1; display: flex; }
+  .set-nav { width: 220px; padding: 20px 10px; border-right: 1px solid var(--stroke); }
+  .set-nav h1 { font-size: 20px; font-weight: 600; padding: 0 12px 14px; }
+  .set-main { flex: 1; padding: 24px 48px; overflow: hidden; }
+  .set-main h2 { font-size: 20px; font-weight: 600; margin-bottom: 18px; }
+  .card { background: var(--layer-2); border: 1px solid var(--stroke); border-radius: 4px; padding: 14px 16px; display: flex; align-items: center; gap: 14px; margin-bottom: 4px; max-width: 720px; }
+  .card.first { border-radius: 4px 4px 0 0; } .card.mid { border-radius: 0; } .card.last { border-radius: 0 0 4px 4px; margin-bottom: 20px; }
+  .card .ico { width: 20px; height: 20px; stroke: var(--text); fill: none; stroke-width: 1.2; flex: none; }
+  .card .t b { font-weight: 400; font-size: 14px; display: block; } .card .t small { font-size: 12px; color: var(--text-2); }
+  .card .ctl { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-2); }
+  .sw { width: 40px; height: 20px; border-radius: 10px; border: 1px solid var(--text-2); position: relative; }
+  .sw::after { content: ""; position: absolute; left: 4px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--text-2); }
+  .sw.on { background: var(--accent); border-color: var(--accent); }
+  .sw.on::after { left: 23px; background: var(--accent-text); width: 12px; height: 12px; top: 3px; }
+  .combo { min-width: 120px; height: 32px; border: 1px solid var(--stroke); border-bottom-color: var(--stroke-strong); background: var(--layer); border-radius: 4px; padding: 0 12px; display: flex; align-items: center; color: var(--text); justify-content: space-between; gap: 14px; }
+  .set-main .h3 { font-size: 14px; font-weight: 600; margin: 4px 0 8px; }
+  .swatches { display: flex; gap: 6px; }
+  .swatches i { width: 22px; height: 22px; border-radius: 50%; display: block; }
+  .swatches i.on { outline: 2px solid var(--text); outline-offset: 2px; }
+
+  /* ===== 注解角标（设计稿专用）===== */
+  .note { position: absolute; background: #111; color: #fff; font-size: 12px; padding: 4px 9px; border-radius: 4px; z-index: 9; white-space: nowrap; }
+  .note::after { content: ""; position: absolute; width: 6px; height: 6px; background: #111; transform: rotate(45deg); }
+  .note.l::after { left: -3px; top: 9px; } .note.t::after { top: -3px; left: 14px; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<div class="win" id="win"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const screen = q.get('screen') || 'main';
+if (q.get('theme') === 'dark') document.body.classList.add('dark');
+if (q.get('os') === 'win10') document.body.classList.add('win10');
+const showNotes = q.get('notes') === '1';
+
+const I = {
+  mail: '<path d="M3 5h14v10H3z M3 6l7 5 7-5"/>', inbox: '<path d="M3 11l2-6h10l2 6v4H3z M3 11h4l1 2h4l1-2h4"/>',
+  send: '<path d="M3 10l14-6-5 13-3-5z M9 12l8-8"/>', file: '<path d="M5 3h7l3 3v11H5z M12 3v3h3"/>',
+  trash: '<path d="M4 6h12 M8 6V4h4v2 M6 6l1 11h6l1-11"/>', star: '<path d="M10 3l2.2 4.6 5 .7-3.6 3.5.9 5-4.5-2.4L5.5 17l.9-5L2.8 8.3l5-.7z"/>',
+  warn: '<path d="M10 3l8 14H2z M10 8v4 M10 14.5v.5"/>', gear: '<circle cx="10" cy="10" r="2.5"/><path d="M10 2v2.5 M10 15.5V18 M2 10h2.5 M15.5 10H18 M4.3 4.3l1.8 1.8 M13.9 13.9l1.8 1.8 M4.3 15.7l1.8-1.8 M13.9 6.1l1.8-1.8"/>',
+  search: '<circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5L17 17"/>', plus: '<path d="M10 4v12 M4 10h12"/>',
+  reply: '<path d="M8 5L3 10l5 5 M3 10h9a5 5 0 015 5"/>', replyAll: '<path d="M7 5L2 10l5 5 M12 5L7 10l5 5 M7 10h5a5 5 0 015 5"/>', fwd: '<path d="M12 5l5 5-5 5 M17 10H8a5 5 0 00-5 5"/>',
+  clip: '<path d="M14 8l-5.5 5.5a2 2 0 01-3-3L12 4a3 3 0 014.2 4.2L9.5 15"/>', refresh: '<path d="M16 8a6 6 0 10.5 4 M16 3v5h-5"/>',
+  filter: '<path d="M3 5h14 M6 10h8 M8.5 15h3"/>', more: '<circle cx="4.5" cy="10" r=".9"/><circle cx="10" cy="10" r=".9"/><circle cx="15.5" cy="10" r=".9"/>',
+  chev: '<path d="M5 8l5 5 5-5"/>', menu: '<path d="M3 6h14 M3 10h14 M3 14h14"/>', unread: '<path d="M3 5h14v10H3z M3 6l7 5 7-5"/>',
+  x: '<path d="M5 5l10 10 M15 5L5 15"/>', min: '<path d="M0 5h10"/>', max: '<rect x=".5" y=".5" width="9" height="9"/>', close: '<path d="M0 0l10 10 M10 0L0 10"/>',
+  img: '<rect x="3" y="4" width="14" height="12" rx="1"/><circle cx="7.5" cy="8.5" r="1.3"/><path d="M3 14l4-3 3 2 3-3 4 3"/>', link: '<path d="M8 12l4-4 M7 9L5.5 10.5a2.5 2.5 0 003.5 3.5L10.5 12.5 M13 11l1.5-1.5a2.5 2.5 0 00-3.5-3.5L9.5 7.5"/>',
+  list: '<path d="M7 5h10 M7 10h10 M7 15h10 M3.5 5h.01 M3.5 10h.01 M3.5 15h.01"/>', shield: '<path d="M10 2l6 2v5c0 4-3 7-6 9-3-2-6-5-6-9V4z"/>', pal: '<path d="M10 3a7 7 0 100 14c1 0 1.5-.8 1-1.7-.6-1 0-2.3 1.3-2.3H15a2 2 0 002-2A7 7 0 0010 3z"/>', bell: '<path d="M5 14V9a5 5 0 0110 0v5l1.5 2h-13z M8.5 17.5h3"/>', pen: '<path d="M3 17l1-4L14 3l3 3L7 16z"/>', key: '<circle cx="6.5" cy="13.5" r="3"/><path d="M9 11l7-7 M13 7l2 2"/>',
+  info: '<circle cx="10" cy="10" r="7"/><path d="M10 9v5 M10 6.5v.5"/>'
+};
+const ic = (n, cls='') => `<svg viewBox="0 0 20 20" class="${cls}" stroke-linecap="round" stroke-linejoin="round">${I[n]}</svg>`;
+const cap = (n) => `<svg viewBox="0 0 10 10">${I[n]}</svg>`;
+
+const titlebar = (searchText='搜索邮件、联系人、附件') => `
+<div class="titlebar">
+  <div class="app-id"><div class="logo">${ic('mail')}</div>企鹅邮箱</div>
+  <div class="search">${ic('search')}${searchText}<kbd>/</kbd></div>
+  <div class="caption"><span>${cap('min')}</span><span>${cap('max')}</span><span>${cap('close')}</span></div>
+</div>`;
+
+const nav = (sel='inbox') => {
+  const it = (k, icon, label, n='') => `<div class="nav-item ${sel===k?'sel':''}">${ic(icon)}${label}<span class="n">${n}</span></div>`;
+  return `<div class="nav">
+    <div class="acct"><div class="pic">林</div><div><b>林知远</b><small>linzhiyuan@qq.com</small></div>${ic('chev')}</div>
+    <div class="btn-accent">${ic('pen')}写邮件</div>
+    ${it('all','mail','全部收件箱','2')}
+    ${it('inbox','inbox','收件箱','12')}
+    ${it('star','star','星标邮件')}
+    ${it('draft','file','草稿箱','1')}
+    ${it('sent','send','已发送')}
+    ${it('spam','warn','垃圾邮件')}
+    ${it('trash','trash','已删除')}
+    <div class="nav-sep"></div>
+    <div class="nav-h">其他账号</div>
+    <div class="nav-item"><div class="pic" style="width:20px;height:20px;border-radius:50%;background:#107c10;color:#fff;font-size:10px;display:grid;place-items:center">W</div>work@company.com<span class="n">3</span></div>
+    <div class="nav-sp"></div>
+    <div class="nav-item ${sel==='settings'?'sel':''}">${ic('gear')}设置</div>
+  </div>`;
+};
+
+const rows = [
+  ['group','今天'],
+  ['腾讯云','你的服务器即将到期，请及时续费','轻量应用服务器 lhins-8f3k2m 将于 3 天后到期，续费后可继续使用…','09:42',1,0,0,1],
+  ['陈思琪','Re: 周五评审会的议程','我看了一下，建议把第二项挪到最后，这样 Alex 可以先…','09:15',1,0,1,0],
+  ['GitHub','[penguin-mail] Pull request #42 merged','林知远 merged 1 commit into main from fix/imap-quote-mailbox','08:30',0,0,0,0],
+  ['Figma','设计评论：邮件列表间距','王雨桐 在 “邮件客户端 v2” 中提到了你：这里是不是可以再收紧一点？','08:02',0,0,0,0],
+  ['group','昨天'],
+  ['周明','合同扫描件（终版）','您好，附件是盖章后的终版合同，请查收，如有问题随时联系。','昨天',1,1,0,0],
+  ['QQ 邮箱团队','登录提醒：新设备登录','你的账号刚刚在一台新的 Windows 设备上登录，如非本人操作…','昨天',0,0,0,0],
+  ['月度账单','11 月电费账单已出','本期应缴 ¥186.40，缴费截止日期 12 月 25 日。','周日',0,0,0,0],
+];
+const listHTML = (selIdx=2, title='收件箱') => `
+<div class="list">
+  <div class="list-h"><h1>${title}</h1><small>12 封未读</small><div class="icons"><div class="ib">${ic('refresh')}</div><div class="ib">${ic('filter')}</div></div></div>
+  <div class="seg"><span class="on">全部</span><span>未读</span><span>带附件</span></div>
+  <div class="rows">
+  ${rows.map((r,i)=> r[0]==='group' ? `<div class="group">${r[1]}</div>` : `
+    <div class="row ${r[4]?'unread':''} ${i===selIdx?'sel':''}">
+      <div class="l1"><span class="from">${r[0]}</span><span class="time">${r[3]}</span></div>
+      <div class="subj">${r[1]}</div>
+      <div class="snip">${r[5]?ic('clip'):''}${r[7]?'<svg class="star" viewBox="0 0 20 20"><path d="M10 2l2.4 5.2 5.6.7-4.1 3.9 1 5.6L10 14.6 5.1 17.4l1-5.6L2 7.9l5.6-.7z"/></svg>':''}<span style="overflow:hidden;text-overflow:ellipsis">${r[2]}</span></div>
+    </div>`).join('')}
+  </div>
+</div>`;
+
+const readerHTML = (banner=false) => `
+<div class="reader">
+  <div class="cmd">
+    <div class="cb">${ic('reply')}回复</div><div class="cb">${ic('replyAll')}全部回复</div><div class="cb">${ic('fwd')}转发</div>
+    <div class="vs"></div>
+    <div class="cb">${ic('star')}星标</div><div class="cb">${ic('unread')}标为未读</div>
+    <div class="cb danger">${ic('trash')}删除</div>
+    <div style="margin-left:auto" class="ib">${ic('more')}</div>
+  </div>
+  <div class="article"><div class="article-in">
+    ${banner?`<div class="banner">${ic('img')}为保护隐私，已阻止外部图片。<u>加载图片</u></div>`:''}
+    <h2>Re: 周五评审会的议程</h2>
+    <div class="meta"><div class="pic">陈</div><div><b>陈思琪</b><small>chensiqi@company.com &nbsp;·&nbsp; 收件人：我，周明</small></div><div class="when">今天 09:15<br><span style="color:var(--text-3)">3 小时前</span></div></div>
+    <div class="prose">
+      <p>知远，</p>
+      <p>我看了一下你发的议程，整体没问题。有两处建议：</p>
+      <ul><li>把“交互走查”挪到最后，这样 Alex 赶到时还能参与讨论；</li><li>“设计 token 评审”需要 20 分钟，现在只留了 10 分钟。</li></ul>
+      <p>另外，上次提到的 Windows 原生风格的参考我整理在附件里了，有空看一眼。</p>
+      <p>思琪</p>
+    </div>
+    <div class="chips">
+      <div class="chip">${ic('file')}<div>Fluent-参考.pdf<small>2.4 MB</small></div></div>
+      <div class="chip">${ic('img')}导航栏截图.png<small></small></div>
+    </div>
+  </div></div>
+</div>`;
+
+const composeHTML = () => `
+<div class="compose">
+  <div class="ch">新邮件<span class="sp"></span><div class="ib">${ic('min').replace('viewBox="0 0 20 20"','viewBox="-5 -5 20 20"')}</div><div class="ib">${ic('x')}</div></div>
+  <div class="field"><label>收件人</label><span class="tok"><i>陈</i>陈思琪</span><span class="tok"><i>周</i>周明</span><span class="cc">抄送　密送</span></div>
+  <div class="field"><label>主题</label>Re: 周五评审会的议程</div>
+  <div class="tools"><div class="ib"><b>B</b></div><div class="ib"><b style="font-style:italic">I</b></div><div class="ib"><b style="text-decoration:underline">U</b></div><div class="vs"></div><div class="ib">${ic('list')}</div><div class="ib">${ic('link')}</div><div class="ib">${ic('img')}</div><div class="vs"></div><div class="ib">${ic('clip')}</div><div style="margin-left:auto;font-size:12.5px;color:var(--text-2);padding-right:6px">纯文本</div></div>
+  <div class="editor">思琪，<br><br>收到，两处建议都采纳。议程我今天下午更新后重发。<br><br>知远
+    <div class="sig">--<br>林知远 · 产品设计</div>
+  </div>
+  <div class="cf"><div class="btn-accent">${ic('send')}发送</div><div class="cb">${ic('clip')}添加附件</div><div class="st"><i></i>草稿已保存 · 10:21</div></div>
+</div>`;
+
+const settingsHTML = () => `
+<div class="settings">
+  <div class="set-nav"><h1>设置</h1>
+    ${[['info','账号'],['pal','外观'],['bell','通知'],['pen','签名'],['shield','隐私'],['key','快捷键'],['info','关于']].map((x,i)=>`<div class="nav-item ${i===1?'sel':''}">${ic(x[0])}${x[1]}</div>`).join('')}
+  </div>
+  <div class="layer" style="border:0;border-radius:0"><div class="set-main">
+    <h2>外观</h2>
+    <div class="card first"><svg class="ico" viewBox="0 0 20 20">${I.pal}</svg><div class="t"><b>应用主题</b><small>选择明暗外观</small></div><div class="ctl"><div class="combo">跟随系统 ${ic('chev').replace('<svg','<svg width="12" height="12"').replace('class=""','')}</div></div></div>
+    <div class="card mid"><svg class="ico" viewBox="0 0 20 20">${I.pal}</svg><div class="t"><b>强调色</b><small>默认跟随 Windows 个性化设置里的颜色</small></div><div class="ctl"><div class="swatches"><i class="on" style="background:#0067c0"></i><i style="background:#8764b8"></i><i style="background:#107c10"></i><i style="background:#d13438"></i><i style="background:#ca5010"></i></div><div class="sw on"></div>跟随系统</div></div>
+    <div class="card last"><svg class="ico" viewBox="0 0 20 20">${I.list}</svg><div class="t"><b>列表密度</b><small>紧凑模式每屏多显示约 30% 的邮件</small></div><div class="ctl"><div class="combo">舒适 ${ic('chev').replace('<svg','<svg width="12" height="12"')}</div></div></div>
+    <div class="h3">阅读</div>
+    <div class="card first"><svg class="ico" viewBox="0 0 20 20">${I.img}</svg><div class="t"><b>自动加载外部图片</b><small>关闭时可保护隐私，防止发件人追踪你是否打开了邮件</small></div><div class="ctl"><div class="sw"></div>关</div></div>
+    <div class="card last"><svg class="ico" viewBox="0 0 20 20">${I.mail}</svg><div class="t"><b>标记已读</b><small>打开邮件后多久标为已读</small></div><div class="ctl"><div class="combo">立即 ${ic('chev').replace('<svg','<svg width="12" height="12"')}</div></div></div>
+    <div class="h3">窗口</div>
+    <div class="card first"><svg class="ico" viewBox="0 0 20 20">${I.x}</svg><div class="t"><b>关闭按钮最小化到托盘</b><small>保持后台运行，新邮件仍会弹出通知</small></div><div class="ctl"><div class="sw on"></div>开</div></div>
+    <div class="card last"><svg class="ico" viewBox="0 0 20 20">${I.gear}</svg><div class="t"><b>开机自动启动</b></div><div class="ctl"><div class="sw"></div>关</div></div>
+  </div></div>
+</div>`;
+
+const notes = (arr) => showNotes ? arr.map(([x,y,t,c='l'])=>`<div class="note ${c}" style="left:${x}px;top:${y}px">${t}</div>`).join('') : '';
+
+let html = titlebar();
+if (screen === 'settings') {
+  html += `<div class="body">${nav('settings')}<div class="layer" style="padding:0">${settingsHTML()}</div></div>`;
+} else {
+  html += `<div class="body">${nav('inbox')}<div class="layer">${listHTML()}${readerHTML(screen==='reader')}</div></div>`;
+  if (screen === 'compose') html += composeHTML();
+}
+if (screen === 'main') html += notes([
+  [600,52,'Mica 材质 + 一体化标题栏','t'],[262,222,'选中项：3px 强调色竖条','l'],
+  [412,352,'未读：强调色圆点，不用头像','l'],[760,98,'CommandBar：图标 + 文字','t']
+]);
+document.getElementById('win').innerHTML = html;
+</script>
+</body>
+</html>

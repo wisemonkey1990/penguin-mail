@@ -1,0 +1,248 @@
+@import "tailwindcss";
+
+/* 设计 token：浅色为默认，.dark 覆盖 */
+:root {
+  --bg: #f3f6fb;
+  --panel: #ffffff;
+  --sidebar: #f7f9fc;
+  --border: #e5e9f0;
+  --text: #1b2430;
+  --muted: #6b7686;
+  --accent: #1e6fff;
+  --accent-soft: #e8f0ff;
+  --hover: #eef2f8;
+  --danger: #e5484d;
+}
+
+.dark {
+  --bg: #14171c;
+  --panel: #1b1f26;
+  --sidebar: #171a20;
+  --border: #2a303a;
+  --text: #e6eaf0;
+  --muted: #8b95a5;
+  --accent: #4a8dff;
+  --accent-soft: #1e2d4a;
+  --hover: #242a33;
+  --danger: #ff6369;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-sidebar: var(--sidebar);
+  --color-line: var(--border);
+  --color-ink: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-hover: var(--hover);
+  --color-danger: var(--danger);
+  --font-sans: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+:root { --base-font: 14px; --row-pad: 12px; }
+:root[data-density="compact"] { --row-pad: 6px; }
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--base-font);
+  user-select: none;
+}
+.selectable { user-select: text; }
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+/* 拖动分栏时：保持拖动光标、不选中文字、iframe 不抢指针 */
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing * { user-select: none !important; }
+body.resizing iframe { pointer-events: none; }
+body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
+
+/* ===== 动效 =====
+   高频操作（按键、悬停、换邮件）即时或 ≤150ms；弹层和分栏才给过渡；退场比进场短。 */
+:root { --ease-motion: cubic-bezier(0.2, 0, 0, 1); }
+
+@layer base {
+  button {
+    transition-property: scale, background-color, color, border-color, opacity;
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
+  }
+  /* 整行的导航项、账号项不缩放（.no-press） */
+  button:not(:disabled):not(.no-press):active { scale: 0.96; }
+}
+
+/* 弹窗、写信窗 */
+.pop {
+  transition: opacity 300ms var(--ease-motion), scale 300ms var(--ease-motion), translate 300ms var(--ease-motion);
+}
+@starting-style { .pop { opacity: 0; scale: 0.98; translate: 0 8px; } }
+.closing .pop { opacity: 0; scale: 0.99; translate: 0 4px; transition-duration: 150ms; }
+
+/* 遮罩、内容淡入 */
+.fade { transition: opacity 200ms ease-out; }
+.fade-in { transition: opacity 150ms ease-out; }
+@starting-style { .fade, .fade-in { opacity: 0; } }
+.fade.closing { opacity: 0; transition-duration: 150ms; }
+.closing, .closing * { pointer-events: none !important; }
+
+/* 下拉候选、链接输入框：从触发处展开 */
+.float-in {
+  transform-origin: top left;
+  transition: opacity 150ms ease-out, scale 150ms ease-out;
+}
+@starting-style { .float-in { opacity: 0; scale: 0.97; } }
+
+/* 底部提示 */
+.toast { transition: opacity 250ms var(--ease-motion), translate 250ms var(--ease-motion); }
+@starting-style { .toast { opacity: 0; translate: 0 8px; } }
+.toast.closing { opacity: 0; translate: 0 4px; transition-duration: 150ms; }
+
+.col-anim { transition-timing-function: var(--ease-motion); }
+
+/* 删除邮件：先向左滑出淡去，随后收起高度让下面的邮件顶上来 */
+.row-exit {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 200ms var(--ease-motion),
+    translate 180ms var(--ease-motion),
+    opacity 180ms ease-out;
+}
+.row-exit.gone {
+  grid-template-rows: 0fr;
+  translate: -100% 0;
+  opacity: 0;
+  transition-delay: 100ms, 0s, 0s;
+}
+
+/* 窄窗口里浮出的导航栏 */
+.drawer { transition: translate 200ms var(--ease-motion); }
+@starting-style { .drawer { translate: -24px 0; } }
+.closing .drawer { translate: -24px 0; transition-duration: 150ms; }
+
+/* 列表头像：悬停时换成勾选框 */
+.pick-idle { opacity: 0; }
+.pick:hover .pick-idle, .pick:focus-visible .pick-idle { opacity: 1; }
+
+/* ===== 场景动效 =====
+   南极营地从地平线后错落升起，停留几秒再沉下。只在低频时刻播放（切换明暗、发信、来信、空列表）。 */
+.scene {
+  --sc-far: #b9cde4; --sc-haze: #e6eef8; --sc-lit: #a9c3e0; --sc-shade: #7d9dc2;
+  --sc-snow: #ffffff; --sc-snow-shade: #dfe9f5;
+  --sc-ice: #f4f9ff; --sc-ice-shade: #d5e4f4; --sc-seam: #a9c0da; --sc-door: #35506f; --sc-post: #7a5b3c;
+  --sc-orb: #ffb938; --sc-bird: #5d7590; --sc-flake: #a9c4e2;
+  --sc-ground: #dce8f5; --sc-ground-edge: #aec6df;
+}
+.dark .scene {
+  --sc-far: #2b3a55; --sc-haze: #1d2536; --sc-lit: #4a628a; --sc-shade: #2c3d5c;
+  --sc-snow: #c9d8ee; --sc-snow-shade: #8fa5c6;
+  --sc-ice: #93a9ca; --sc-ice-shade: #6680a6; --sc-seam: #465d80; --sc-door: #ffc65c; --sc-post: #5b4632;
+  --sc-orb: #f2ecd2; --sc-bird: #8fa3c0; --sc-flake: #dbe7f7;
+  --sc-ground: #26344c; --sc-ground-edge: #4a6187;
+}
+.sc-penguin { fill: #14181f; }
+.dark .sc-penguin { fill: #0b0e14; stroke: #5b6f91; stroke-width: 1; }
+.scene .sc-night { display: none; }
+.dark .scene .sc-night { display: block; }
+.dark .scene .gulls { display: none; }
+
+.scene { --spring: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1); }
+/* 导航栏里：在文字后面，左侧淡出，不影响阅读 */
+.scene-side { z-index: -1; mask-image: linear-gradient(to right, rgb(0 0 0 / .25), #000 45%); }
+.scene-empty { background: linear-gradient(var(--hover), transparent); }
+.rise {
+  translate: 0 150px;
+  transition: translate 420ms cubic-bezier(0.5, 0, 0.9, 0.4);
+  transition-delay: calc((7 - var(--d)) * 28ms);
+}
+.shown .rise { translate: 0 0; transition: translate 1000ms var(--spring); transition-delay: calc(var(--d) * 65ms); }
+.ground, .sky, .gulls, .flake { opacity: 0; transition: opacity 350ms ease-out; }
+.shown :is(.ground, .sky, .gulls, .flake) { opacity: 1; }
+.scene:not(.shown) .ground { transition-delay: 300ms; }
+
+.flag { transform-box: fill-box; transform-origin: 0 100%; rotate: 90deg; transition: rotate 500ms var(--spring) 1000ms; }
+.shown .flag { rotate: 0deg; }
+.waddle { transform-origin: 32px 60px; animation: waddle 620ms ease-in-out infinite alternate; }
+.gulls { animation: gulls 5s linear infinite; }
+.flake { animation: flake 3.600s linear infinite; }
+.twinkle { animation: twinkle 1.400s ease-in-out infinite alternate; }
+.aurora { animation: aurora 3s ease-in-out infinite alternate; }
+.aurora.late { animation-delay: -1.500s; }
+/* 空列表的插画会一直停在那里：先热闹几下，之后静止，不分散注意力也不耗电 */
+.scene-empty .waddle { animation-iteration-count: 8; }
+.scene-empty .gulls { animation: none; }
+.scene-empty .flake { animation-iteration-count: 2; }
+.scene-empty .twinkle { animation-iteration-count: 6; }
+.scene-empty .aurora { animation-iteration-count: 4; }
+.courier { animation: courier 2.500s cubic-bezier(0.3, 0.1, 0.5, 1) 450ms both; }
+.courier.back { animation-name: courier-back; }
+.glide { animation: glide 300ms ease-in-out infinite alternate; }
+.puffs { animation: puffs 420ms ease-out infinite; }
+@keyframes waddle { from { rotate: -5deg; } to { rotate: 5deg; } }
+@keyframes gulls { from { translate: -40px 8px; } to { translate: 130px -14px; } }
+@keyframes flake { from { translate: 0 -6px; } to { translate: -14px 142px; } }
+@keyframes twinkle { from { opacity: .25; } to { opacity: 1; } }
+@keyframes aurora { from { translate: -8px 3px; } to { translate: 8px -3px; } }
+@keyframes courier { from { translate: 90px 0; } to { translate: 440px 0; } }
+@keyframes courier-back { from { translate: 440px 0; } to { translate: 60px 0; } }
+@keyframes glide { from { translate: 0 0; } to { translate: 0 -1.500px; } }
+@keyframes puffs { from { opacity: .9; translate: 0 0; } to { opacity: 0; translate: -9px -4px; } }
+
+/* 文字从左到右带模糊地换掉 */
+.morph-in { display: inline-block; animation: morph-in 280ms ease-out calc(var(--i) * 22ms) both; }
+.morph-out > span { display: inline-block; animation: morph-out 180ms ease-in calc(var(--i) * 12ms) both; }
+@keyframes morph-in { from { opacity: 0; filter: blur(5px); translate: 0 .3em; } }
+@keyframes morph-out { to { opacity: 0; filter: blur(5px); translate: 0 -.3em; } }
+
+/* 图标反应：选中文件夹、切换明暗时轻轻动一下 */
+.nav-icon, .theme-icon { display: inline-flex; }
+.nav-icon { animation: nav-pop 320ms var(--ease-motion); }
+.nav-inbox { animation-name: nav-drop; }
+.nav-starred { animation-name: nav-spin; }
+.nav-sent { animation-name: nav-fly; }
+.nav-trash, .nav-junk { animation-name: nav-shake; }
+.theme-icon { animation: theme-in 380ms var(--ease-motion); }
+@keyframes nav-pop { 40% { scale: 1.180; } }
+@keyframes nav-drop { 0% { translate: 0 -5px; } 60% { translate: 0 1.500px; } }
+@keyframes nav-spin { from { rotate: -72deg; scale: .8; } }
+@keyframes nav-fly { 45% { translate: 5px -5px; } }
+@keyframes nav-shake { 25% { rotate: -10deg; } 60% { rotate: 8deg; } }
+@keyframes theme-in { from { rotate: -90deg; scale: .5; opacity: 0; } }
+
+/* 切换明暗主题时整屏瞬间切换，避免各处颜色过渡拖影 */
+.no-transitions, .no-transitions * { transition: none !important; }
+
+/* 系统开启“减少动画”：保留淡入淡出，去掉位移和缩放 */
+@media (prefers-reduced-motion: reduce) {
+  .pop, .closing .pop, .float-in, .toast, .toast.closing, .drawer { scale: none !important; translate: none !important; }
+  .col-anim { transition: none; }
+  .row-exit.gone { translate: none; }
+  .nav-icon, .theme-icon, .scene *, .glide { animation: none !important; }
+  .rise, .flag { transition: none !important; }
+  .morph-in, .morph-out > span { animation-name: fade-only; animation-delay: 0s; }
+  .morph-out { display: none; }
+}
+@keyframes fade-only { from { opacity: 0; } }
+
+/* 密码框用自己的显示按钮，隐藏 WebView 自带的那个 */
+input::-ms-reveal {
+  display: none;
+}
+
+/* ===== 桌面右下角的新邮件卡片（独立的透明小窗口） ===== */
+.notice, .notice body { background: transparent; overflow: hidden; }
+.notice #root { height: auto; }
+.notice-card {
+  box-shadow: 0 6px 16px rgb(15 25 45 / .2);
+  opacity: 0;
+  translate: 24px 0;
+}
+.notice-card.open { opacity: 1; translate: 0 0; transition: opacity 220ms ease-out, translate 320ms var(--ease-motion); }
+.notice-card.closing { translate: 12px 0; transition: opacity 180ms ease-in, translate 180ms ease-in; }
+@media (prefers-reduced-motion: reduce) { .notice-card { translate: none !important; } }

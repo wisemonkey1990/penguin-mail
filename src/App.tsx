@@ -1,0 +1,245 @@
+import { useEffect, useState } from 'react'
+import { isTauri, quitAck, quitApp, showWindow, toggleFullscreen } from './api'
+import { showUnread } from './badge'
+import { AddAccount } from './components/AddAccount'
+import { Compose } from './components/Compose'
+import { ContactDialog, Contacts } from './components/Contacts'
+import { MailList } from './components/MailList'
+import { Morph } from './components/Morph'
+import { Reader } from './components/Reader'
+import { SettingsDialog } from './components/Settings'
+import { Sidebar, SidebarDrawer } from './components/Sidebar'
+import { Splitter } from './components/Splitter'
+import { buildCompose } from './compose'
+import { useContacts } from './contacts'
+import { isSingle, LIST, SIDEBAR, toggleSidebar, useDrawer, useLayout } from './layout'
+import { flushPending, undoLast, usePending } from './pending'
+import { usePresence } from './presence'
+import { initSettings, useSettings } from './settings'
+import { expandRows, selectUnread, threadMails, useStore } from './store'
+import { translateMail } from './translate'
+
+/** 全局快捷键：在输入框、编辑区里打字时不触发 */
+function useShortcuts() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = useStore.getState()
+      if (e.key === 'Escape') {
+        if (useDrawer.getState().open) useDrawer.setState({ open: false })
+        else if (useContacts.getState().dialog) useContacts.setState({ dialog: null })
+        else if (s.settingsOpen) s.setSettings(false)
+        else if (s.checked.size) s.clearChecked()
+        else if ((s.focused || (isSingle() && s.selectedId)) && !s.compose && !s.addAccountOpen) s.back()
+        return
+      }
+      if (e.key === 'F11') {
+        e.preventDefault()
+        if (isTauri) void toggleFullscreen()
+        return
+      }
+      const el = e.target as HTMLElement
+      if (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return
+      // Ctrl+B 收起导航栏，Ctrl+Shift+B 专注阅读（编辑区里的 Ctrl+B 仍是加粗）
+      if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        if (e.shiftKey) s.setFocused(!s.focused)
+        else toggleSidebar()
+        return
+      }
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        undoLast()
+        return
+      }
+      // 通讯录里没有邮件可操作，只保留写信和搜索
+      const book = useContacts.getState()
+      if (book.dialog || (book.open && (e.ctrlKey || !['c', '/', 'F5'].includes(e.key.toLowerCase())))) return
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a' && !s.focused && !s.compose && !s.addAccountOpen && !s.settingsOpen) {
+        e.preventDefault()
+        s.checkAll()
+        return
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey || s.compose || s.addAccountOpen || s.settingsOpen) return
+      if (e.key === 'F5') {
+        e.preventDefault()
+        void s.sync()
+        return
+      }
+      // 会话里默认操作最新的一封
+      const mail = s.selectedId ? threadMails(s, s.selectedId)[0] : undefined
+      const account = s.accounts.find((a) => a.id === (mail?.accountId ?? s.accountId)) ?? s.accounts[0]
+      const sig = (id: string) => useSettings.getState().signatures[id] ?? ''
+      const key = e.key.toLowerCase()
+      // 凡是被快捷键处理掉的按键都要阻止默认行为，否则这个字符会被输进新打开的编辑区
+      if (key === 'c' && account) {
+        e.preventDefault()
+        s.openCompose(buildCompose('new', account, sig(account.id)))
+      } else if (key === '/') {
+        e.preventDefault()
+        // 专注阅读时先回到列表，搜索框可见后再聚焦
+        s.back()
+        requestAnimationFrame(() => document.getElementById('search-box')?.focus())
+      } else if (key === 'j' || key === 'k') {
+        e.preventDefault()
+        s.step(key === 'j' ? 1 : -1)
+      } else if (s.checked.size && e.key === 'Delete') {
+        e.preventDefault()
+        s.remove([...s.checked])
+      } else if (s.checked.size && key === 'u') {
+        e.preventDefault()
+        s.setFlags(expandRows(s, [...s.checked]), 'seen', false)
+      } else if (mail && account) {
+        if (key === 'r') {
+          e.preventDefault()
+          s.openCompose(buildCompose(e.shiftKey ? 'replyAll' : 'reply', account, sig(account.id), mail))
+        } else if (key === 'f') {
+          e.preventDefault()
+          s.openCompose(buildCompose('forward', account, sig(account.id), mail))
+        } else if (key === 't' && mail.folder !== 'drafts') {
+          e.preventDefault()
+          void translateMail(mail)
+        } else if (key === 's') {
+          e.preventDefault()
+          s.toggleStar(s.selectedId!)
+        } else if (e.key === 'Delete') {
+          e.preventDefault()
+          s.remove(s.selectedId!)
+        } else if (key === 'u') {
+          e.preventDefault()
+          s.markUnread(s.selectedId!)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+}
+
+export default function App() {
+  const { init, sync, syncing, error, toast } = useStore()
+  useShortcuts()
+  const toastBox = usePresence(!!toast)
+  const [toastText, setToastText] = useState('')
+  if (toast && toast !== toastText) setToastText(toast)
+  const undoable = usePending((p) => p.list.at(-1))
+  const undoBox = usePresence(!!undoable)
+  const [undoText, setUndoText] = useState('')
+  if (undoable && undoable.label !== undoText) setUndoText(undoable.label)
+  const unread = useStore(selectUnread)
+  useEffect(() => showUnread(unread), [unread])
+  const focused = useStore((s) => s.focused)
+  const hasMail = useStore((s) => [...s.mails, ...(s.searchResults ?? [])].some((m) => m.id === s.selectedId))
+  const layout = useLayout(focused && hasMail)
+  // 窄窗口一次只显示一栏：选中邮件就是在阅读
+  const book = useContacts((s) => s.open)
+  const reading = !book && hasMail && (focused || layout.single)
+  const { set } = useSettings()
+
+  // 邮件在别处被删掉等情况下退出专注阅读，避免下次一点邮件就直接进去
+  useEffect(() => {
+    if (focused && !hasMail) useStore.getState().setFocused(false)
+  }, [focused, hasMail])
+
+  useEffect(() => {
+    initSettings()
+    void init()
+    void useContacts.getState().load()
+
+    // 兜底轮询（IDLE 不可用或断线时）+ 切回窗口时同步
+    const t = setInterval(() => void useStore.getState().sync({ notify: true }), 60_000)
+    const onFocus = () => void useStore.getState().sync({ notify: true })
+    window.addEventListener('focus', onFocus)
+
+    // 后端的 IMAP IDLE 推送：有新邮件立刻同步并通知
+    const unlisten: (() => void)[] = []
+    if (isTauri) {
+      void import('@tauri-apps/api/event').then(async ({ listen }) => {
+        unlisten.push(await listen('new-mail', () => void useStore.getState().sync({ notify: true })))
+        unlisten.push(await listen<string | null>('open-mail', (e) => e.payload && useStore.getState().openMail(e.payload)))
+        unlisten.push(await listen<string[]>('read-mail', (e) => useStore.getState().setFlags(e.payload, 'seen', true)))
+        // 退出前把还在倒计时里的发送、删除做完；有失败就重新显示窗口，不能悄悄丢掉
+        unlisten.push(
+          await listen('quit-request', async () => {
+            await quitAck()
+            await ((await flushPending()) ? quitApp() : showWindow())
+          }),
+        )
+      })
+    }
+    return () => {
+      clearInterval(t)
+      window.removeEventListener('focus', onFocus)
+      unlisten.forEach((u) => u())
+    }
+  }, [init])
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* 同步中不打扰：状态只体现在列表左上角刷新图标的旋转上；只有出错才显示横幅 */}
+      {error && (
+        <div className="fade-in flex items-center gap-3 bg-danger/10 px-4 py-1.5 text-sm text-danger">
+          <span className="flex-1 truncate">{`${error}（已缓存的邮件仍可阅读）`}</span>
+          <button onClick={() => void sync()} disabled={syncing} className="underline disabled:opacity-50">
+            {syncing ? '重试中…' : '重试'}
+          </button>
+        </div>
+      )}
+      <div className="relative flex min-h-0 flex-1">
+        <Sidebar width={layout.sidebar} collapsed={layout.rail} />
+        <SidebarDrawer />
+        {!layout.rail && (
+          <Splitter
+            label="调整导航栏宽度"
+            width={layout.sidebar}
+            min={SIDEBAR.min}
+            max={layout.sidebarMax}
+            onResize={(sidebarWidth) => set({ sidebarWidth })}
+            onReset={() => set({ sidebarWidth: SIDEBAR.default })}
+          />
+        )}
+        {book && <Contacts listWidth={layout.list} single={layout.single} />}
+        <div
+          hidden={book}
+          inert={reading || book}
+          style={{ width: reading ? 0 : layout.list }}
+          // 只在隐藏时过渡 visibility：重新出现要立刻可见，搜索框才能马上聚焦
+          className={`col-anim ${book ? 'hidden' : 'flex'} shrink-0 overflow-hidden duration-200 ${
+            reading ? 'invisible transition-[width,visibility]' : 'transition-[width]'
+          }`}
+        >
+          <MailList width={layout.list} />
+        </div>
+        {!book && !reading && !layout.single && (
+          <Splitter
+            label="调整邮件列表宽度"
+            width={layout.list}
+            min={LIST.min}
+            max={layout.listMax}
+            onResize={(listWidth) => set({ listWidth })}
+            onReset={() => set({ listWidth: LIST.default })}
+          />
+        )}
+        {!book && (reading || !layout.single) && <Reader reading={reading} single={layout.single} />}
+      </div>
+      <Compose />
+      <AddAccount />
+      <SettingsDialog />
+      <ContactDialog />
+      <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex flex-col items-center gap-2">
+        {toastBox.mounted && (
+          <div role="status" className={`toast max-w-xl rounded-lg bg-ink px-4 py-2.5 text-sm text-bg shadow-lg ${toastBox.closing ? 'closing' : ''}`}>
+            <Morph text={toastText} />
+          </div>
+        )}
+        {undoBox.mounted && (
+          <div role="status" className={`undo-bar toast pointer-events-auto flex items-center gap-1 rounded-lg bg-ink py-1 pl-4 pr-1 text-sm text-bg shadow-lg ${undoBox.closing ? 'closing' : ''}`}>
+            <Morph text={undoText} />
+            <button onClick={undoLast} title="撤销（Ctrl+Z）" className="rounded-md px-3 py-1.5 font-semibold hover:bg-bg/15">
+              撤销
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
