@@ -4,6 +4,10 @@
 
 改版设计稿在 `docs/design/`（尚未实现），需求清单在 `docs/design-spec.md`。
 
+## 下载
+
+到 [Releases](https://github.com/wisemonkey1990/penguin-mail/releases/latest) 下载安装包。安装包没有代码签名，Windows 可能会弹出 SmartScreen 提示，可以先核对发布页上的 SHA256。
+
 ## 登录方式
 
 QQ、163、126 邮箱不能用登录密码，要用**授权码**：在网页版邮箱的「设置 → 账号 / POP3·SMTP·IMAP」里开启 IMAP/SMTP 服务并生成授权码。授权码保存在 Windows 凭据管理器，不写入任何文件。
