@@ -19,8 +19,8 @@ const KEYRING_SERVICE: &str = "penguin-mail";
 const LARGE_MAIL_BYTES: u32 = 512 * 1024;
 /// HTML 内嵌 cid: 图片自动转 data URI 的单张上限
 const MAX_INLINE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
-/// 大邮件按需拉取时顺带拉取的小内嵌图上限
-const LARGE_INLINE_IMAGE_OCTETS: u32 = 256 * 1024;
+/// 大邮件按需拉取时顺带拉取的内嵌 cid: 图片上限（与普通邮件 2MB 上限保持一致，避免大图缺失）
+const LARGE_INLINE_IMAGE_OCTETS: u32 = 2 * 1024 * 1024;
 
 /// 账号配置（不含授权码，授权码存在系统凭据库）
 #[derive(Serialize, Deserialize, Clone, Debug)]

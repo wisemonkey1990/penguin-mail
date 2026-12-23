@@ -33,7 +33,7 @@ export function HtmlBody({ html, mailId, own = '' }: { html: string; mailId: str
 
   const hasRemote = useMemo(() => {
     const rest = own ? html.replaceAll(own, '') : html
-    return /<img[^>]+src=["']?https?:/i.test(rest) || /url\(\s*["']?https?:/i.test(rest)
+    return /<(?:img|source)\b[^>]+(?:src|srcset)=["']?(?:https?:|\/\/)/i.test(rest) || /url\(\s*["']?(?:https?:|\/\/)/i.test(rest)
   }, [html, own])
 
   const doc = useMemo(() => {
