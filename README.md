@@ -2,7 +2,7 @@
 
 基于 Tauri 2 + React + TypeScript 的桌面邮件客户端，通过标准 IMAP / SMTP 收发邮件。预置 QQ、163、126、Gmail、Outlook 的服务器配置，也可以手动填写任意 IMAP 服务器，或接入自己部署的 [Cloud Mail](https://github.com/maillab/cloud-mail)（走 HTTP 接口）。目前只支持 Windows 10 / 11 x64，仍是测试版。
 
-改版设计稿在 `docs/design/`（尚未实现），需求清单在 `docs/design-spec.md`。
+需求清单在 `docs/design-spec.md`；`docs/design/` 里是早期设计稿，当前界面没有按它实现。
 
 ## 下载
 
@@ -29,7 +29,8 @@ Cloud Mail 用网页版的邮箱地址和登录密码。它没有回收站，删
 | 桌面 | 系统托盘、开机自启、任务栏和账号头像的未读角标；新邮件在桌面右下角弹出卡片，点开直达邮件（自己的窗口，不受 Windows 通知开关影响） |
 | 通讯录 | 从往来邮件里找出联系人和落款信息，由用户确认后才加入 |
 | 撤销 | 发送、删除、移动后几秒内可以撤销 |
-| 设置 | 浅色/深色/跟随系统、密度、字号、通知、签名、远程图片、快捷键说明 |
+| 界面 | 侧栏加浮动面板的布局，邮件按日期分组；窗口够宽时右侧显示发件人资料、最近往来和附件 |
+| 设置 | 12 套配色（各有浅色和深色版）、浅色/深色/跟随系统、密度、字号、列表头像、通知、签名、远程图片、快捷键说明 |
 | 快捷键 | `C` 写信 · `R` 回复 · `Shift+R` 全部回复 · `F` 转发 · `S` 星标 · `Delete` 删除 · `/` 搜索 · `F5` 同步 |
 
 ## 没有做（以及原因）
@@ -48,6 +49,7 @@ Cloud Mail 用网页版的邮箱地址和登录密码。它没有回收站，删
 npm install
 npx tauri dev      # 开发模式（热更新）
 npx tauri build    # 打安装包，产物在 src-tauri/target/release/bundle/nsis/
+node scripts/gen-themes.mjs  # 改配色后重新生成 src/themes.json 并检查对比度
 ```
 
 测试：

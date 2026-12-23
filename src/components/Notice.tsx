@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import { MailOpen, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { NoticeItem } from '../api'
-import { apply, useSettings } from '../settings'
+import { apply, load } from '../settings'
 import { Avatar } from './Sidebar'
 
 const STAY_MS = 8000
@@ -24,8 +24,10 @@ export default function Notice() {
   const box = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    apply(useSettings.getState())
+    apply(load())
     const update = (b: Batch) => {
+      // 这个小窗口可能一直开着，配色在主窗口里改过要跟上
+      apply(load())
       setBatch((old) => (old && old.seq >= b.seq ? old : b))
       setState((s) => (s === 'closing' ? 'open' : s))
     }
@@ -88,7 +90,7 @@ export default function Notice() {
         <div className="p-1.5 pt-0.5">
           {rows.map((m) => (
             <button key={m.id} onClick={() => open(m.id)} className="no-press flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-hover">
-              <Avatar name={m.from} color={m.color} size={one ? 38 : 30} />
+              <Avatar name={m.from} size={one ? 38 : 30} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
                   <span className="min-w-0 flex-1 truncate font-semibold">{m.from}</span>

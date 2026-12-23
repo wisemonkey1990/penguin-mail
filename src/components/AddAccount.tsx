@@ -124,7 +124,7 @@ export function AddAccount() {
         <button
           onClick={submit}
           disabled={!canSubmit}
-          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-accent py-2.5 font-medium text-white disabled:opacity-40"
+          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-2.5 font-medium text-on-primary disabled:opacity-40"
         >
           {busy && <Loader2 size={16} className="animate-spin" />}
           {busy ? '正在测试连接…' : '测试连接并添加'}

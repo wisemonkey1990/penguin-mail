@@ -1,6 +1,6 @@
 import { Check, CheckCheck, Inbox, Loader2, MailOpen, MailPlus, Paperclip, RefreshCw, Search, ShieldAlert, Star, Trash2, X } from 'lucide-react'
+import { Fragment } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { colorOf } from '../api'
 import { useSettings } from '../settings'
 import { deletesForever, expandRows, rowMails, selectHasMore, selectVisible, threadMails, useStore, type Filter } from '../store'
 import { ALL_ACCOUNTS, type FolderKind, type Mail } from '../types'
@@ -27,6 +27,16 @@ const emptyText: Record<FolderKind, string> = {
 function people(mails: Mail[], own: Set<string>) {
   const names = [...mails].reverse().map((m) => (m.folder === 'sent' || own.has(m.fromAddress.toLowerCase()) ? '我' : m.fromName))
   return [...new Set(names)].join('、')
+}
+
+/** 列表按日期分组的组名 */
+function dayLabel(ts: number) {
+  const today = new Date().setHours(0, 0, 0, 0)
+  const day = 86_400_000
+  if (ts >= today) return '今天'
+  if (ts >= today - day) return '昨天'
+  // 周一算一周的开始
+  return ts >= today - ((new Date().getDay() + 6) % 7) * day ? '本周' : '更早'
 }
 
 /** 勾选邮件后代替筛选栏出现的批量操作 */
@@ -77,6 +87,8 @@ export function MailList({ width }: { width: number }) {
   const own = new Set(s.accounts.map((a) => a.address.toLowerCase()))
   const unread = shown.flatMap((m) => rowMails(s, m.id)).filter((m) => m.unread && !s.deleting.has(m.id))
   const showAccount = s.accountId === ALL_ACCOUNTS || searching
+  const avatars = useSettings((v) => v.avatars)
+  let lastDay = ''
 
   return (
     <section style={{ width }} className="flex shrink-0 flex-col border-r border-line bg-panel">
@@ -126,7 +138,7 @@ export function MailList({ width }: { width: number }) {
         <button
           onClick={() => s.setOnlyAttachments(!s.onlyAttachments)}
           className={`${unread.length ? '-ml-2' : 'ml-auto'} flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-            s.onlyAttachments ? 'bg-accent text-white' : 'bg-hover text-muted'
+            s.onlyAttachments ? 'bg-primary text-on-primary' : 'bg-hover text-muted'
           }`}
         >
           <Paperclip size={11} /> 有附件
@@ -166,82 +178,84 @@ export function MailList({ width }: { width: number }) {
           const isStarred = row.some((x) => x.starred)
           const isChecked = row.some((x) => s.checked.has(x.id))
           const isOpen = row.some((x) => x.id === s.selectedId)
-          return (
-            <div key={m.id} inert={s.deleting.has(m.id)} className={`row-exit ${s.deleting.has(m.id) ? 'gone' : ''}`}>
-              <div className="min-h-0 overflow-hidden">
-            <div
-              onClick={(e) => {
-                if (e.ctrlKey || e.shiftKey) s.check(m.id, e.shiftKey)
-                else s.select(m.id)
-              }}
-              onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && s.setFocused(true)}
-              className={`group flex cursor-pointer gap-3 border-b border-line px-4 ${
-                isOpen || isChecked ? 'bg-accent-soft' : 'hover:bg-hover'
+          let day = ''
+          if (!s.deleting.has(m.id) && dayLabel(m.ts) !== lastDay) day = lastDay = dayLabel(m.ts)
+          const check = (
+            <span
+              className={`absolute flex items-center justify-center border-2 ${avatars ? '-inset-px rounded-full' : 'h-4 w-4 rounded'} ${
+                isChecked ? 'border-primary bg-primary text-on-primary' : `border-muted/60 bg-panel text-transparent ${picking ? '' : 'pick-idle'}`
               }`}
-              style={{ paddingBlock: 'var(--row-pad)' }}
             >
-              {/* 头像兼作勾选框：悬停或已进入多选时显示 */}
-              <button
-                role="checkbox"
-                aria-checked={isChecked}
-                aria-label={`选择 ${m.subject}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  s.check(m.id, e.shiftKey)
-                }}
-                onDoubleClick={(e) => e.stopPropagation()}
-                className="pick relative h-9 w-9 shrink-0 self-start rounded-full"
-              >
-                <Avatar name={m.fromName} color={colorOf(m.fromName)} />
-                <span
-                  className={`absolute -inset-px flex items-center justify-center rounded-full border-2 ${
-                    isChecked
-                      ? 'border-accent bg-accent text-white'
-                      : `border-muted/50 bg-panel text-transparent ${picking ? '' : 'pick-idle'}`
-                  }`}
-                >
-                  <Check size={18} strokeWidth={3} />
-                </span>
-              </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  {isUnread && <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
-                  <span title={from} className={`truncate ${isUnread ? 'font-bold' : ''}`}>
-                    {from}
-                  </span>
-                  {thread.length > 1 && (
-                    <span title={`${thread.length} 封往来邮件`} className="shrink-0 rounded bg-hover px-1.5 text-xs tabular-nums text-muted">
-                      {thread.length}
-                    </span>
-                  )}
-                  <span className="flex-1" />
-                  <span className="text-xs text-muted">{m.time}</span>
-                </div>
-                <div title={m.subject} className={`truncate ${isUnread ? 'font-semibold' : ''}`}>
-                  {m.subject}
-                </div>
-                <div className="flex items-center gap-1 text-xs text-muted">
-                  <span className="flex-1 truncate">{m.preview}</span>
-                  {showAccount && acct && (
-                    <span className="rounded px-1 text-[10px] text-white" style={{ background: acct.color }}>
-                      {acct.name}
-                    </span>
-                  )}
-                  {thread.some((x) => x.attachments.length > 0) && <Paperclip size={12} />}
-                  <button
+              <Check size={avatars ? 18 : 12} strokeWidth={3} />
+            </span>
+          )
+          return (
+            <Fragment key={m.id}>
+              {day && <div className="day px-4 pb-1 pt-3 text-xs text-muted">{day}</div>}
+              <div inert={s.deleting.has(m.id)} className={`row-exit ${s.deleting.has(m.id) ? 'gone' : ''}`}>
+                <div className="min-h-0 overflow-hidden">
+                  <div
                     onClick={(e) => {
-                      e.stopPropagation()
-                      s.toggleStar(m.id)
+                      if (e.ctrlKey || e.shiftKey) s.check(m.id, e.shiftKey)
+                      else s.select(m.id)
                     }}
-                    className={isStarred ? 'text-amber-400' : 'invisible group-hover:visible'}
+                    onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && s.setFocused(true)}
+                    className={`group flex cursor-pointer items-center pr-4 ${avatars ? 'gap-3 pl-4' : 'gap-1.5 pl-2'} ${
+                      isOpen || isChecked ? 'bg-accent-soft' : 'hover:bg-hover'
+                    }`}
+                    style={{ paddingBlock: 'var(--row-pad)' }}
                   >
-                    <Star size={14} fill={isStarred ? 'currentColor' : 'none'} />
-                  </button>
+                    {/* 头像或未读点兼作勾选框：悬停或已进入多选时显示 */}
+                    <button
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      aria-label={`选择 ${m.subject}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        s.check(m.id, e.shiftKey)
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className={`pick relative flex shrink-0 items-center justify-center ${avatars ? 'h-9 w-9 rounded-full' : 'h-6 w-5 self-start rounded'}`}
+                    >
+                      {avatars ? <Avatar name={m.fromName} /> : isUnread && !picking && <span className="h-2 w-2 rounded-full bg-unread group-hover:invisible" />}
+                      {check}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        {isUnread && avatars && <span className="h-2 w-2 shrink-0 rounded-full bg-unread" />}
+                        <span title={from} className={`truncate ${isUnread ? 'font-bold' : ''}`}>
+                          {from}
+                        </span>
+                        {thread.length > 1 && (
+                          <span title={`${thread.length} 封往来邮件`} className="shrink-0 rounded bg-hover px-1.5 text-xs tabular-nums text-muted">
+                            {thread.length}
+                          </span>
+                        )}
+                        <span className="flex-1" />
+                        <span className="shrink-0 text-xs tabular-nums text-muted">{m.time}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <div title={m.subject} className={`min-w-0 flex-1 truncate ${isUnread ? 'font-semibold' : 'text-muted'}`}>
+                          {m.subject}
+                        </div>
+                        {showAccount && acct && <span className="max-w-20 shrink-0 truncate text-[11px] text-muted">{acct.name}</span>}
+                        {thread.some((x) => x.attachments.length > 0) && <Paperclip size={12} className="shrink-0 text-muted" />}
+                        <button
+                          aria-label={isStarred ? '取消星标' : '加星标'}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            s.toggleStar(m.id)
+                          }}
+                          className={`shrink-0 ${isStarred ? 'text-amber-400' : 'hidden text-muted group-hover:block'}`}
+                        >
+                          <Star size={14} fill={isStarred ? 'currentColor' : 'none'} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-              </div>
-            </div>
+            </Fragment>
           )
         })}
         {more && !searching && shown.length > 0 && (

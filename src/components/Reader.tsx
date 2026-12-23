@@ -1,5 +1,5 @@
-import { ArrowLeft, ChevronDown, ChevronUp, Download, FolderDown, Forward, Inbox, Loader2, MailOpen, MailPlus, Maximize2, Paperclip, Pencil, Reply, ReplyAll, ShieldAlert, Trash2, UserPlus } from 'lucide-react'
-import { useState, type ComponentType } from 'react'
+import { ArrowLeft, ChevronDown, ChevronUp, Download, FolderDown, Forward, Inbox, Loader2, MailOpen, MailPlus, Maximize2, PanelRight, Paperclip, Pencil, Reply, ReplyAll, ShieldAlert, Trash2, UserPlus } from 'lucide-react'
+import { useEffect, useState, type ComponentType } from 'react'
 import * as api from '../api'
 import { buildCompose, fullDate, restoreDraft, type ComposeMode } from '../compose'
 import { findContact, toDraft, useContacts } from '../contacts'
@@ -9,6 +9,7 @@ import { useSettings } from '../settings'
 import { deletesForever, position, threadMails, useStore } from '../store'
 import { useTranslation } from '../translate'
 import type { FolderKind, Mail } from '../types'
+import { ContactPanel } from './ContactPanel'
 import { HtmlBody } from './HtmlBody'
 import { Avatar } from './Sidebar'
 import { TranslateBar } from './Translate'
@@ -28,7 +29,7 @@ function TextLine({ text }: { text: string }) {
     <p>
       {splitLinks(text).map((part, i) =>
         i % 2 ? (
-          <a key={i} href={part} className="break-all text-accent hover:underline" onClick={(e) => { e.preventDefault(); void openLink(part, part) }}>
+          <a key={i} href={part} className="break-all text-link hover:underline" onClick={(e) => { e.preventDefault(); void openLink(part, part) }}>
             {part}
           </a>
         ) : (
@@ -62,18 +63,28 @@ function FocusBar() {
   )
 }
 
-/** 工具栏按钮：阅读区较窄时只留图标，保证始终是一行 */
-function Tool({ icon: Icon, label, onClick, danger }: { icon: ComponentType<{ size?: number }>; label: string; onClick: () => void; danger?: boolean }) {
+/** 工具栏图标按钮，名称和快捷键在悬停提示里 */
+function Tool({ icon: Icon, label, hint, onClick, danger }: { icon: ComponentType<{ size?: number }>; label: string; hint?: string; onClick: () => void; danger?: boolean }) {
   return (
-    <button
-      onClick={onClick}
-      title={label}
-      aria-label={label}
-      className={`flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-hover px-2.5 @2xl:px-3 ${danger ? 'hover:bg-danger/10 hover:text-danger' : 'hover:bg-accent-soft'}`}
-    >
-      <Icon size={15} /> <span className="hidden @xl:inline">{label}</span>
+    <button onClick={onClick} title={hint ? `${label}（${hint}）` : label} aria-label={label} className={`icon-btn ${danger ? 'danger' : ''}`}>
+      <Icon size={17} />
     </button>
   )
+}
+
+/** 阅读区能分出多少宽度给联系人栏：阅读区本身至少要剩下这么宽 */
+const PANEL_ROOM = 600
+
+function useRoom() {
+  const [el, setEl] = useState<HTMLElement | null>(null)
+  const [wide, setWide] = useState(false)
+  useEffect(() => {
+    if (!el) return
+    const watch = new ResizeObserver(([e]) => setWide(e.contentRect.width >= PANEL_ROOM))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [el])
+  return [setEl, wide] as const
 }
 
 function Attachments({ mail }: { mail: Mail }) {
@@ -176,7 +187,7 @@ function AddContact({ mail }: { mail: Mail }) {
 function Sender({ mail, size = 40 }: { mail: Mail; size?: number }) {
   return (
     <>
-      <Avatar name={mail.fromName} color={api.colorOf(mail.fromName)} size={size} />
+      <Avatar name={mail.fromName} size={size} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-3">
           <div className="flex min-w-0 flex-1 basis-40 items-center gap-1">
@@ -203,7 +214,7 @@ function ThreadItem({ mail, open, onToggle, onCompose }: { mail: Mail; open: boo
   if (!open) {
     return (
       <button onClick={onToggle} aria-expanded={false} className="thread-item no-press flex w-full items-center gap-3 border-b border-line py-2.5 text-left hover:bg-hover">
-        <Avatar name={mail.fromName} color={api.colorOf(mail.fromName)} size={28} />
+        <Avatar name={mail.fromName} size={28} />
         <span className={`w-24 shrink-0 truncate ${mail.unread ? 'font-bold' : 'font-medium'}`}>{mail.fromName}</span>
         <span className="min-w-0 flex-1 truncate text-muted">{mail.preview}</span>
         {mail.attachments.length > 0 && <Paperclip size={13} className="shrink-0 text-muted" />}
@@ -255,6 +266,8 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
   const signatures = useSettings((v) => v.signatures)
   const threaded = useSettings((v) => v.threads)
   const picked = s.mails.find((m) => m.id === selectedId) ?? s.searchResults?.find((m) => m.id === selectedId)
+  const panelOn = useSettings((v) => v.contactPanel)
+  const [box, wide] = useRoom()
 
   if (!picked) {
     return (
@@ -282,58 +295,58 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
   const cloud = !!accounts.find((a) => a.id === picked.accountId)?.cloud
   const isDraft = mail.folder === 'drafts'
 
+  const panel = wide && panelOn && !reading
+
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-panel">
-      {reading && <FocusBar />}
-      {/* key：换一封邮件时回到顶部 */}
-      <div key={picked.id} className="fade-in @container min-h-0 flex-1 overflow-y-auto">
-        <div className={`px-4 py-5 @xl:p-8 ${reading ? 'mx-auto max-w-4xl' : 'max-w-5xl'}`}>
-          <h1 title={mail.subject} className="selectable text-xl font-bold [overflow-wrap:anywhere] @xl:text-2xl">
-            {mail.subject}
-            {many && <span className="ml-2 align-middle text-sm font-normal text-muted">{thread.length} 封往来</span>}
-          </h1>
-
-          {!many && (
-            <div className="mt-4 flex items-center gap-3">
-              <Sender mail={mail} size={44} />
-            </div>
+    <main ref={box} className="flex min-w-0 flex-1 bg-panel">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {reading && <FocusBar />}
+        <div role="toolbar" aria-label="邮件操作" className="flex h-12 shrink-0 items-center gap-0.5 border-b border-line px-3">
+          {isDraft ? (
+            <Tool icon={Pencil} label="继续编辑" onClick={() => compose('draft')} />
+          ) : (
+            <>
+              <Tool icon={Reply} label="回复" hint="R" onClick={() => compose('reply')} />
+              <Tool icon={ReplyAll} label="全部回复" hint="Shift+R" onClick={() => compose('replyAll')} />
+              <Tool icon={Forward} label="转发" hint="F" onClick={() => compose('forward')} />
+            </>
           )}
+          <span className="mx-1 h-4 w-px bg-line" />
+          <Tool icon={Trash2} label={many ? '删除会话' : deletesForever(s, picked) ? '永久删除' : '删除'} hint="Delete" danger onClick={() => remove(picked.id)} />
+          {!isDraft && <Tool icon={MailPlus} label="标为未读" hint="U" onClick={() => markUnread(picked.id)} />}
+          {picked.folder === 'inbox' && !cloud && <Tool icon={ShieldAlert} label="移到垃圾邮件" onClick={() => move(picked.id, 'junk')} />}
+          {(picked.folder === 'junk' || picked.folder === 'trash') && (
+            <Tool icon={Inbox} label={picked.folder === 'junk' ? '不是垃圾邮件' : '恢复到收件箱'} onClick={() => move(picked.id, 'inbox')} />
+          )}
+          <span className="flex-1" />
+          {!reading && !single && <Tool icon={Maximize2} label="专注阅读" hint="Ctrl+Shift+B，或在列表里双击邮件" onClick={() => setFocused(true)} />}
+          {wide && !reading && <Tool icon={PanelRight} label={panelOn ? '收起联系人栏' : '显示联系人栏'} onClick={() => useSettings.getState().set({ contactPanel: !panelOn })} />}
+        </div>
+        {/* key：换一封邮件时回到顶部 */}
+        <div key={picked.id} className="fade-in @container min-h-0 flex-1 overflow-y-auto">
+          <div className={`px-4 py-5 @xl:px-8 @xl:py-6 ${reading ? 'mx-auto max-w-4xl' : 'max-w-5xl'}`}>
+            <h1 title={mail.subject} className="selectable text-xl font-bold tracking-tight [overflow-wrap:anywhere] @xl:text-2xl">
+              {mail.subject}
+              {many && <span className="ml-2 align-middle text-sm font-normal text-muted">{thread.length} 封往来</span>}
+            </h1>
 
-          <div role="toolbar" aria-label="邮件操作" className="mt-4 flex gap-1.5 @2xl:gap-2">
-            {isDraft ? (
-              <Tool icon={Pencil} label="继续编辑" onClick={() => compose('draft')} />
-            ) : (
-              <>
-                <Tool icon={Reply} label="回复" onClick={() => compose('reply')} />
-                <Tool icon={ReplyAll} label="全部回复" onClick={() => compose('replyAll')} />
-                <Tool icon={Forward} label="转发" onClick={() => compose('forward')} />
-              </>
+            {!many && (
+              <div className="mt-4 flex items-center gap-3">
+                <Sender mail={mail} size={40} />
+              </div>
             )}
-            <Tool icon={Trash2} label={many ? '删除会话' : deletesForever(s, picked) ? '永久删除' : '删除'} danger onClick={() => remove(picked.id)} />
-            {!isDraft && <Tool icon={MailPlus} label="标为未读" onClick={() => markUnread(picked.id)} />}
-            {picked.folder === 'inbox' && !cloud && (
-              <button onClick={() => move(picked.id, 'junk')} title="移到垃圾邮件" aria-label="移到垃圾邮件" className="flex h-8 shrink-0 items-center rounded-lg bg-hover px-2.5 hover:bg-accent-soft">
-                <ShieldAlert size={15} />
-              </button>
-            )}
-            {(picked.folder === 'junk' || picked.folder === 'trash') && (
-              <Tool icon={Inbox} label={picked.folder === 'junk' ? '不是垃圾邮件' : '恢复到收件箱'} onClick={() => move(picked.id, 'inbox')} />
-            )}
-            {!reading && !single && (
-              <button
-                onClick={() => setFocused(true)}
-                title="专注阅读（Ctrl+Shift+B，或在列表里双击邮件）"
-                aria-label="专注阅读"
-                className="ml-auto rounded-lg p-2 text-muted hover:bg-hover"
-              >
-                <Maximize2 size={15} />
+
+            {many ? <Thread mails={thread} onCompose={compose} /> : <Body mail={mail} />}
+
+            {!isDraft && (
+              <button onClick={() => compose('reply')} className="reply-bar no-press mt-6 w-full truncate rounded-xl bg-hover px-4 py-3 text-left text-muted hover:text-ink">
+                回复 {mail.fromName}…
               </button>
             )}
           </div>
-
-          {many ? <Thread mails={thread} onCompose={compose} /> : <Body mail={mail} />}
         </div>
       </div>
+      {panel && <ContactPanel mail={mail} />}
     </main>
   )
 }

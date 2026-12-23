@@ -167,7 +167,7 @@ export function TranslateSettings() {
           <button
             disabled={!trBase || !trModel || !!busy}
             onClick={() => void run('test', async () => { await store(); return `测试成功：${await testTranslate()}` })}
-            className="rounded-lg bg-accent px-4 py-2 font-medium text-white disabled:opacity-40"
+            className="rounded-lg bg-primary px-4 py-2 font-medium text-on-primary disabled:opacity-40"
           >
             {busy === 'test' ? '测试中…' : '测试一下'}
           </button>

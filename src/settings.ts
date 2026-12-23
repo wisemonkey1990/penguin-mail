@@ -1,11 +1,18 @@
 import { create } from 'zustand'
 import { isTauri, setCloseToTray } from './api'
+import { applyPalette } from './themes'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type Density = 'comfortable' | 'compact'
 
 interface Settings {
   theme: ThemeMode
+  /** 配色方案，见 themes.json */
+  palette: string
+  /** 邮件列表里显示发件人头像 */
+  avatars: boolean
+  /** 窗口够宽时在阅读区右侧显示联系人栏 */
+  contactPanel: boolean
   density: Density
   fontSize: number
   notify: boolean
@@ -38,6 +45,9 @@ const KEY = 'penguin-mail.settings'
 
 const defaults = {
   theme: 'light' as ThemeMode,
+  palette: 'ink',
+  avatars: false,
+  contactPanel: true,
   density: 'comfortable' as Density,
   fontSize: 14,
   notify: true,
@@ -56,7 +66,7 @@ const defaults = {
   sidebarCollapsed: false,
 }
 
-function load(): typeof defaults {
+export function load(): typeof defaults {
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }
   } catch {
@@ -86,13 +96,15 @@ function persist(s: Settings) {
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
 /** 把主题、密度、字号应用到 <html> */
-export function apply(s: Pick<Settings, 'theme' | 'density' | 'fontSize'>) {
+export function apply(s: Pick<Settings, 'theme' | 'palette' | 'density' | 'fontSize'>) {
   const dark = s.theme === 'dark' || (s.theme === 'system' && media.matches)
   const root = document.documentElement
   // 主题变化时先关掉过渡，强制应用样式后下一帧恢复
-  const themeChanged = root.classList.contains('dark') !== dark
+  const themeChanged = root.classList.contains('dark') !== dark || root.dataset.palette !== s.palette
+  root.dataset.palette = s.palette
   if (themeChanged) root.classList.add('no-transitions')
   root.classList.toggle('dark', dark)
+  applyPalette(s.palette, dark)
   if (themeChanged) {
     void root.offsetHeight
     requestAnimationFrame(() => root.classList.remove('no-transitions'))

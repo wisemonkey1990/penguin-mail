@@ -4,6 +4,7 @@ import * as api from '../api'
 import { useSettings, useSettingsTab, type Density, type SettingsTab, type ThemeMode } from '../settings'
 import { usePresence } from '../presence'
 import { useStore } from '../store'
+import { themes } from '../themes'
 import { Avatar } from './Sidebar'
 import { TranslateSettings } from './Translate'
 
@@ -59,7 +60,7 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className={`no-press relative h-6 w-11 shrink-0 rounded-full ${on ? 'bg-accent' : 'bg-line'}`}
+      className={`no-press relative h-6 w-11 shrink-0 rounded-full ${on ? 'bg-primary' : 'bg-line'}`}
     >
       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-[left] duration-150 ${on ? 'left-5.5' : 'left-0.5'}`} />
     </button>
@@ -86,6 +87,31 @@ function testNotice() {
   if (!api.isTauri) return
   const item = { id: 'test', account: 'Penguin Mail', from: '小企鹅', color: '#1e6fff', subject: '新邮件会这样提醒你', preview: '点卡片直接打开那封邮件，右上角可以标为已读。' }
   api.notifyMail([item], useSettings.getState().notifySound).catch((e) => useStore.getState().showToast(`弹出通知失败：${e}`))
+}
+
+/** 每张小样左半是浅色、右半是深色 */
+function PalettePicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  return (
+    <div role="radiogroup" aria-label="配色方案" className="mb-4 grid grid-cols-[repeat(auto-fill,minmax(108px,1fr))] gap-3">
+      {themes.map((t) => (
+        <button key={t.id} role="radio" aria-checked={value === t.id} onClick={() => onChange(t.id)} className="no-press text-center">
+          <span className={`flex h-14 overflow-hidden rounded-lg ring-2 ring-offset-2 ring-offset-panel ${value === t.id ? 'ring-accent' : 'ring-transparent'}`}>
+            {[t.light, t.dark].map((c, i) => (
+              <span key={i} className="flex flex-1 gap-1 py-1 pl-1 pr-0" style={{ background: c.bg }}>
+                <span className="mt-0.5 h-2 w-3 shrink-0 rounded-sm" style={{ background: c.primary }} />
+                <span className="flex flex-1 flex-col gap-1.5 rounded-l p-1" style={{ background: c.panel }}>
+                  <span className="h-2.5 rounded-sm" style={{ background: c['accent-soft'] }} />
+                  <span className="h-1 w-4/5 rounded-full" style={{ background: c.text }} />
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: c.unread }} />
+                </span>
+              </span>
+            ))}
+          </span>
+          <span className={`mt-1.5 block text-xs ${value === t.id ? 'font-semibold' : 'text-muted'}`}>{t.name}</span>
+        </button>
+      ))}
+    </div>
+  )
 }
 
 export function SettingsDialog() {
@@ -132,7 +158,7 @@ export function SettingsDialog() {
               <h2 className="mb-2 text-xl font-bold">账号</h2>
               {accounts.map((a) => (
                 <div key={a.id} className="flex items-center gap-3 border-b border-line py-3">
-                  <Avatar name={a.name} color={a.color} />
+                  <Avatar name={a.name} />
                   <div className="flex-1">
                     <div className="font-medium">{a.name}</div>
                     <div className="text-xs text-muted">{a.address}</div>
@@ -154,7 +180,7 @@ export function SettingsDialog() {
               ))}
               <button
                 onClick={() => { setSettings(false); setAddAccount(true) }}
-                className="mt-4 rounded-lg bg-accent px-4 py-2 text-white"
+                className="mt-4 rounded-lg bg-primary px-4 py-2 text-on-primary"
               >
                 添加账号
               </button>
@@ -165,11 +191,20 @@ export function SettingsDialog() {
           {tab === 'appearance' && (
             <>
               <h2 className="mb-2 text-xl font-bold">外观</h2>
+              <div className="font-medium">配色方案</div>
+              <p className="mb-3 mt-0.5 text-xs text-muted">点一下立即生效，每套都有浅色和深色两版。邮件正文保持发件人原来的样式。</p>
+              <PalettePicker value={st.palette} onChange={(palette) => st.set({ palette })} />
               <Row title="主题">
                 <Segmented<ThemeMode> value={st.theme} onChange={(theme) => st.set({ theme })} options={[['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]} />
               </Row>
               <Row title="列表密度" desc="紧凑模式一屏能看到更多邮件">
                 <Segmented<Density> value={st.density} onChange={(density) => st.set({ density })} options={[['comfortable', '舒适'], ['compact', '紧凑']]} />
+              </Row>
+              <Row title="列表里显示头像" desc="关闭后一屏更整齐，用圆点标记未读">
+                <Switch on={st.avatars} onChange={(avatars) => st.set({ avatars })} />
+              </Row>
+              <Row title="联系人栏" desc="窗口够宽时，在邮件右侧显示发件人资料、最近往来和附件">
+                <Switch on={st.contactPanel} onChange={(contactPanel) => st.set({ contactPanel })} />
               </Row>
               <Row title="场景动效" desc="切换明暗、发出邮件、收到新邮件时，导航栏底部升起一小片南极营地">
                 <Switch on={st.scenes} onChange={(scenes) => st.set({ scenes })} />
@@ -270,7 +305,7 @@ export function SettingsDialog() {
             <>
               <h2 className="mb-2 text-xl font-bold">关于</h2>
               <p className="text-sm leading-7 text-muted">
-                Penguin Mail 0.3.1<br />
+                Penguin Mail 0.4.0<br />
                 基于 Tauri 2 + React，通过标准 IMAP / SMTP 或 Cloud Mail 接口收发邮件。<br />
                 QQ、163、126 邮箱使用授权码登录，Cloud Mail 使用网页版的登录密码。
               </p>

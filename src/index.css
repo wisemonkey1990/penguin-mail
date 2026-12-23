@@ -12,6 +12,12 @@
   --accent-soft: #e8f0ff;
   --hover: #eef2f8;
   --danger: #e5484d;
+  --link: #1e6fff;
+  --primary: #1e6fff;
+  --on-primary: #ffffff;
+  --unread: #1e6fff;
+  --avatar: #dbe3ee;
+  --avatar-ink: #1b2430;
 }
 
 .dark {
@@ -38,7 +44,13 @@
   --color-accent-soft: var(--accent-soft);
   --color-hover: var(--hover);
   --color-danger: var(--danger);
-  --font-sans: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --color-link: var(--link);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-unread: var(--unread);
+  --color-avatar: var(--avatar);
+  --color-avatar-ink: var(--avatar-ink);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
 
 :root { --base-font: 14px; --row-pad: 12px; }
@@ -62,6 +74,20 @@ body.resizing { cursor: col-resize; user-select: none; }
 body.resizing * { user-select: none !important; }
 body.resizing iframe { pointer-events: none; }
 body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
+
+/* 侧栏有自己的一套颜色（有些配色的侧栏在浅色模式下也是深的） */
+.side {
+  --text: var(--side-text);
+  --muted: var(--side-muted);
+  --hover: color-mix(in srgb, var(--side-text) 9%, transparent);
+  --accent-soft: var(--side-active);
+  --unread: var(--side-count);
+  --accent: var(--side-text);
+  --sidebar: var(--bg);
+  --border: color-mix(in srgb, var(--side-text) 18%, transparent);
+  color: var(--text);
+  background: var(--bg);
+}
 
 /* ===== 动效 =====
    高频操作（按键、悬停、换邮件）即时或 ≤150ms；弹层和分栏才给过渡；退场比进场短。 */
@@ -126,7 +152,12 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
 @starting-style { .drawer { translate: -24px 0; } }
 .closing .drawer { translate: -24px 0; transition-duration: 150ms; }
 
-/* 列表头像：悬停时换成勾选框 */
+/* 工具栏图标按钮 */
+.icon-btn { display: flex; height: 2rem; width: 2rem; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 0.5rem; color: var(--muted); }
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.icon-btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+
+/* 列表头像（或未读点）：悬停时换成勾选框 */
 .pick-idle { opacity: 0; }
 .pick:hover .pick-idle, .pick:focus-visible .pick-idle { opacity: 1; }
 
@@ -139,7 +170,7 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
   --sc-orb: #ffb938; --sc-bird: #5d7590; --sc-flake: #a9c4e2;
   --sc-ground: #dce8f5; --sc-ground-edge: #aec6df;
 }
-.dark .scene {
+.dark .scene, [data-side="dark"] .side .scene {
   --sc-far: #2b3a55; --sc-haze: #1d2536; --sc-lit: #4a628a; --sc-shade: #2c3d5c;
   --sc-snow: #c9d8ee; --sc-snow-shade: #8fa5c6;
   --sc-ice: #93a9ca; --sc-ice-shade: #6680a6; --sc-seam: #465d80; --sc-door: #ffc65c; --sc-post: #5b4632;
@@ -147,10 +178,10 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
   --sc-ground: #26344c; --sc-ground-edge: #4a6187;
 }
 .sc-penguin { fill: #14181f; }
-.dark .sc-penguin { fill: #0b0e14; stroke: #5b6f91; stroke-width: 1; }
+.dark .sc-penguin, [data-side="dark"] .side .sc-penguin { fill: #0b0e14; stroke: #5b6f91; stroke-width: 1; }
 .scene .sc-night { display: none; }
-.dark .scene .sc-night { display: block; }
-.dark .scene .gulls { display: none; }
+.dark .scene .sc-night, [data-side="dark"] .side .sc-night { display: block; }
+.dark .scene .gulls, [data-side="dark"] .side .gulls { display: none; }
 
 .scene { --spring: linear(0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1); }
 /* 导航栏里：在文字后面，左侧淡出，不影响阅读 */

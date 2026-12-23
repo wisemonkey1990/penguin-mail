@@ -500,7 +500,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               className="selectable flex-1 rounded border border-line bg-transparent px-2 py-1 outline-none"
             />
             <button
-              className="rounded bg-accent px-3 py-1 text-white"
+              className="rounded bg-primary px-3 py-1 text-on-primary"
               onClick={() => {
                 const sel = window.getSelection()
                 if (range.current && sel) {
@@ -549,7 +549,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
           <button
             onClick={send}
             title="发送（Ctrl+Enter）"
-            className="flex items-center gap-1.5 rounded-lg bg-accent px-5 py-2 font-medium text-white"
+            className="flex items-center gap-1.5 rounded-lg bg-primary px-5 py-2 font-medium text-on-primary"
           >
             <Send size={15} /> 发送
           </button>

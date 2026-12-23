@@ -1,6 +1,5 @@
 import { ArrowLeft, Building2, Check, EyeOff, Mail as MailIcon, Pencil, Phone, Plus, RotateCcw, Search, StickyNote, Trash2, UserPlus, X } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { colorOf } from '../api'
 import { buildCompose } from '../compose'
 import { findContact, toDraft, useContacts, type Contact, type Draft } from '../contacts'
 import { collect, type Candidate } from '../extract'
@@ -11,7 +10,7 @@ import { Avatar } from './Sidebar'
 
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
 const blank: Draft = { name: '', emails: [], phone: '', company: '', title: '', note: '' }
-const primary = 'flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-accent px-4 font-medium text-white hover:opacity-90 disabled:opacity-40'
+const primary = 'flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-primary px-4 font-medium text-on-primary hover:opacity-90 disabled:opacity-40'
 const plain = 'flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-hover px-4 hover:bg-accent-soft'
 
 const useCandidates = () => {
@@ -148,7 +147,7 @@ function Detail({ c, found, onEdit }: { c: Contact; found: Candidate[]; onEdit: 
   return (
     <>
       <div className="flex items-center gap-4">
-        <Avatar name={c.name} color={colorOf(c.name)} size={60} />
+        <Avatar name={c.name} size={60} />
         <div className="min-w-0">
           <h1 className="selectable truncate text-2xl font-bold">{c.name}</h1>
           <div className="truncate text-muted">{[c.title, c.company].filter(Boolean).join(' · ')}</div>
@@ -256,7 +255,7 @@ export function Contacts({ listWidth, single }: { listWidth: number; single: boo
                   <span className="text-sm font-medium text-ink">已选 {chosen.length} 位</span>
                   <span className="flex-1" />
                   <button onClick={() => { void ignore(chosen.map((c) => c.email), !hidden); setPicked(new Set()) }} className="rounded-md px-2 py-1 text-sm hover:bg-hover">{hidden ? '取消忽略' : '忽略'}</button>
-                  <button onClick={() => void add(chosen)} className="rounded-md bg-accent px-3 py-1 text-sm font-medium text-white">添加所选</button>
+                  <button onClick={() => void add(chosen)} className="rounded-md bg-primary px-3 py-1 text-sm font-medium text-on-primary">添加所选</button>
                 </>
               ) : hidden ? (
                 <>
@@ -273,7 +272,7 @@ export function Contacts({ listWidth, single }: { listWidth: number; single: boo
             {tab === 'mine' &&
               mine.map((c) => (
                 <button key={c.id} onClick={() => { setCurrent(c.id); setEditing(null) }} className={`no-press ${row(c.id === current)}`}>
-                  <Avatar name={c.name} color={colorOf(c.name)} />
+                  <Avatar name={c.name} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-medium">{c.name}</span>
                     <span className="block truncate text-xs text-muted">{[c.company, c.emails[0] ?? c.phone].filter(Boolean).join(' · ')}</span>
@@ -288,7 +287,7 @@ export function Contacts({ listWidth, single }: { listWidth: number; single: boo
                     aria-checked={picked.has(c.email)}
                     aria-label={`选择 ${c.email}`}
                     onClick={(e) => { e.stopPropagation(); pick(c.email) }}
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border-2 ${picked.has(c.email) ? 'border-accent bg-accent text-white' : 'border-muted/50 text-transparent'}`}
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border-2 ${picked.has(c.email) ? 'border-primary bg-primary text-on-primary' : 'border-muted/50 text-transparent'}`}
                   >
                     <Check size={13} strokeWidth={3.5} />
                   </button>

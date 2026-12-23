@@ -20,30 +20,33 @@ const allFolders: { kind: FolderKind; label: string; icon: ComponentType<{ size?
   { kind: 'trash', label: '已删除', icon: Trash2 },
 ]
 
-export function Avatar({ name, color, size = 36 }: { name: string; color: string; size?: number }) {
+export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center rounded-full font-semibold text-white"
-      style={{ width: size, height: size, background: color, fontSize: size * 0.42 }}
+      className="flex shrink-0 items-center justify-center rounded-full bg-avatar font-semibold text-avatar-ink"
+      style={{ width: size, height: size, fontSize: size * 0.42 }}
     >
       {name.trim().slice(0, 1).toUpperCase() || '?'}
     </div>
   )
 }
 
-/** 头像右上角的未读数，dot 为 true 时（导航栏收起、图标很小）只显示红点；外圈与所在背景同色，把角标和头像隔开 */
-function Unread({ count, on, dot, children }: { count: number; on: boolean; dot?: boolean; children: ReactNode }) {
+/** 导航栏收起、图标很小时，右上角只显示一个点 */
+function Unread({ count, children }: { count: number; children: ReactNode }) {
   return (
     <span className="relative shrink-0">
       {children}
-      {count > 0 && (
-        <span
-          aria-label={`${count} 封未读`}
-          className={`unread-badge absolute rounded-full bg-danger ring-2 ${dot ? '-right-0.5 -top-0.5 h-2 w-2' : '-right-1.5 -top-1 flex h-[18px] min-w-[18px] items-center justify-center px-1 text-[11px] font-semibold leading-none tabular-nums text-white'} ${on ? 'ring-accent-soft' : 'ring-sidebar'}`}
-        >
-          {!dot && (count > 99 ? '99+' : count)}
-        </span>
-      )}
+      {count > 0 && <span aria-label={`${count} 封未读`} className="unread-badge absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-unread" />}
+    </span>
+  )
+}
+
+/** 账号右侧的未读数 */
+function Count({ count }: { count: number }) {
+  if (!count) return null
+  return (
+    <span aria-label={`${count} 封未读`} className="unread-badge ml-auto shrink-0 text-xs font-semibold tabular-nums text-unread">
+      {count > 99 ? '99+' : count}
     </span>
   )
 }
@@ -85,32 +88,32 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   const write = () => sender && openCompose(buildCompose('new', sender, signatures[sender.id] ?? ''))
   if (collapsed) {
     const btn = (on: boolean) =>
-      `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft text-accent' : 'hover:bg-hover'}`
+      `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft' : 'hover:bg-hover'}`
     return (
-      <aside style={{ width }} className="col-anim flex shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden transition-[width] duration-200 border-r border-line bg-sidebar py-3">
+      <aside style={{ width }} className="side col-anim flex shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-3 transition-[width] duration-200">
         <button onClick={toggleSidebar} title="展开导航栏（Ctrl+B）" aria-label="展开导航栏" className={btn(false)}>
           <Menu size={18} />
         </button>
         {accounts.length > 1 && (
           <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
-            <Unread dot count={unreadOf(ALL_ACCOUNTS)} on={accountId === ALL_ACCOUNTS}><Layers size={18} /></Unread>
+            <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={18} /></Unread>
           </button>
         )}
         {accounts.map((a) => (
           <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
-            <Unread dot count={unreadOf(a.id)} on={a.id === accountId}><Avatar name={a.name} color={a.color} size={28} /></Unread>
+            <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={28} /></Unread>
           </button>
         ))}
         <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
           <Plus size={18} />
         </button>
-        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="my-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent text-white hover:opacity-90 disabled:opacity-40">
+        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="my-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
           <PenSquare size={16} />
         </button>
         {folders.map(({ kind, label, icon: Icon }) => (
           <button key={kind} onClick={() => setFolder(kind)} title={label} aria-label={label} className={btn(!book && folder === kind)}>
             <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={18} /></span>
-            {kind === 'inbox' && unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" />}
+            {kind === 'inbox' && unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-unread" />}
           </button>
         ))}
         <button onClick={openBook} title="通讯录" aria-label="通讯录" className={btn(book)}>
@@ -128,7 +131,7 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   }
 
   return (
-    <aside style={{ width }} className="col-anim relative isolate flex shrink-0 overflow-hidden border-r border-line bg-sidebar transition-[width] duration-200">
+    <aside style={{ width }} className="side col-anim relative isolate flex shrink-0 overflow-hidden transition-[width] duration-200">
       <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden whitespace-nowrap p-3">
       {/* 与收起状态下的按钮在同一位置 */}
       <button
@@ -142,77 +145,65 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
       >
         <Menu size={18} />
       </button>
-      <div className="space-y-1">
-        {accounts.length > 1 && (
-          <button
-            onClick={() => setAccount(ALL_ACCOUNTS)}
-            className={`no-press flex w-full items-center gap-3 rounded-lg p-2 text-left ${
-              accountId === ALL_ACCOUNTS ? 'bg-accent-soft' : 'hover:bg-hover'
-            }`}
-          >
-            <Unread count={unreadOf(ALL_ACCOUNTS)} on={accountId === ALL_ACCOUNTS}>
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-white">
-                <Layers size={18} />
-              </div>
-            </Unread>
-            <div>
-              <div className="font-semibold">全部账号</div>
-              <div className="text-xs text-muted">统一收件箱</div>
-            </div>
-          </button>
-        )}
-        {accounts.map((a) => (
-          <button
-            key={a.id}
-            onClick={() => setAccount(a.id)}
-            className={`no-press flex w-full items-center gap-3 rounded-lg p-2 text-left ${
-              a.id === accountId ? 'bg-accent-soft' : 'hover:bg-hover'
-            }`}
-          >
-            <Unread count={unreadOf(a.id)} on={a.id === accountId}><Avatar name={a.name} color={a.color} /></Unread>
-            <div className="min-w-0">
-              <div className="font-semibold">{a.name}</div>
-              <div className="truncate text-xs text-muted">{a.address}</div>
-            </div>
-          </button>
-        ))}
-        <button
-          onClick={() => setAddAccount(true)}
-          className="no-press flex w-full items-center gap-3 rounded-lg p-2 text-muted hover:bg-hover"
-        >
-          <Plus size={18} /> 添加邮箱
-        </button>
-      </div>
-
       <button
         onClick={write}
         disabled={!sender}
-        className="flex items-center justify-center gap-2 rounded-lg bg-accent py-2.5 font-medium text-white hover:opacity-90 disabled:opacity-40"
+        className="flex shrink-0 items-center gap-3 rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary hover:opacity-90 disabled:opacity-40"
       >
         <PenSquare size={16} /> 写邮件
       </button>
 
-      <nav className="flex-1 space-y-0.5">
-        {folders.map(({ kind, label, icon: Icon }) => (
-          <button
-            key={kind}
-            onClick={() => setFolder(kind)}
-            className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-2 ${
-              !book && folder === kind ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-hover'
-            }`}
-          >
-            <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={18} /></span>
-            <span className="flex-1 text-left">{label}</span>
-            {kind === 'inbox' && unread > 0 && (
-              <span className="rounded-full bg-accent px-2 text-xs leading-5 text-white"><Morph text={String(unread)} /></span>
-            )}
+      <div className="flex-1">
+        <nav className="space-y-0.5">
+          {folders.map(({ kind, label, icon: Icon }) => (
+            <button
+              key={kind}
+              onClick={() => setFolder(kind)}
+              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 ${!book && folder === kind ? 'bg-accent-soft font-semibold' : 'hover:bg-hover'}`}
+            >
+              <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={17} /></span>
+              <span className="flex-1 text-left">{label}</span>
+              {kind === 'inbox' && unread > 0 && (
+                <span className="text-xs font-semibold tabular-nums text-unread"><Morph text={String(unread)} /></span>
+              )}
+            </button>
+          ))}
+          <button onClick={openBook} className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 ${book ? 'bg-accent-soft font-semibold' : 'hover:bg-hover'}`}>
+            <Users size={17} />
+            <span className="flex-1 text-left">通讯录</span>
           </button>
-        ))}
-        <button onClick={openBook} className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-2 ${book ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-hover'}`}>
-          <Users size={18} />
-          <span className="flex-1 text-left">通讯录</span>
-        </button>
-      </nav>
+        </nav>
+
+        <div className="mb-1 mt-5 px-3 text-xs text-muted">账号</div>
+        <div className="space-y-0.5">
+          {accounts.length > 1 && (
+            <button
+              onClick={() => setAccount(ALL_ACCOUNTS)}
+              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left ${accountId === ALL_ACCOUNTS ? 'bg-accent-soft' : 'hover:bg-hover'}`}
+            >
+              <Layers size={17} className="shrink-0" />
+              <span title="统一收件箱" className="truncate">全部账号</span>
+              <Count count={unreadOf(ALL_ACCOUNTS)} />
+            </button>
+          )}
+          {accounts.map((a) => (
+            <button
+              key={a.id}
+              onClick={() => setAccount(a.id)}
+              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left ${a.id === accountId ? 'bg-accent-soft' : 'hover:bg-hover'}`}
+            >
+              <div className="min-w-0">
+                <div className="truncate">{a.name}</div>
+                <div title={a.address} className="truncate text-xs text-muted">{a.address}</div>
+              </div>
+              <Count count={unreadOf(a.id)} />
+            </button>
+          ))}
+          <button onClick={() => setAddAccount(true)} className="no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-muted hover:bg-hover">
+            <Plus size={17} /> 添加邮箱
+          </button>
+        </div>
+      </div>
 
       <div className="flex gap-1">
         <button

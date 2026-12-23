@@ -184,7 +184,7 @@ export default function App() {
           </button>
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 bg-bg">
         <Sidebar width={layout.sidebar} collapsed={layout.rail} />
         <SidebarDrawer />
         {!layout.rail && (
@@ -197,6 +197,8 @@ export default function App() {
             onReset={() => set({ sidebarWidth: SIDEBAR.default })}
           />
         )}
+        {/* 邮件区是浮在底色上的一整块面板；单栏的窄窗口里不留边距 */}
+        <div className={`flex min-w-0 flex-1 overflow-hidden bg-panel ${layout.single ? '' : 'my-2 mr-2 rounded-xl border border-line shadow-sm'}`}>
         {book && <Contacts listWidth={layout.list} single={layout.single} />}
         <div
           hidden={book}
@@ -220,6 +222,7 @@ export default function App() {
           />
         )}
         {!book && (reading || !layout.single) && <Reader reading={reading} single={layout.single} />}
+        </div>
       </div>
       <Compose />
       <AddAccount />
