@@ -38,6 +38,14 @@ interface State extends Book {
 const KEY = 'penguin-mail.contacts'
 const norm = (e: string) => e.trim().toLowerCase()
 
+let onToast: ((msg: string) => void) | null = null
+let onError: ((msg: string) => void) | null = null
+/** 由 store 初始化时注入提示回调，避免与 store.ts 形成循环动态导入 */
+export function bindContactsNotice(toast: (msg: string) => void, err: (msg: string) => void) {
+  onToast = toast
+  onError = err
+}
+
 const clean = (d: Draft): Contact => ({
   id: d.id ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
   name: d.name.trim() || d.emails[0] || '',
@@ -72,16 +80,18 @@ export const useContacts = create<State>((set, get) => {
     else localStorage.setItem(KEY, JSON.stringify({ contacts, ignored }))
     set({ contacts, ignored })
   }
-  const report = async (e: unknown) => {
-    const { useStore } = await import('./store')
-    useStore.getState().showToast(`通讯录保存失败：${e instanceof Error ? e.message : e}`)
+  const report = (e: unknown) => {
+    onToast?.(`通讯录保存失败：${e instanceof Error ? e.message : e}`)
   }
   // 依次写盘，避免两次修改互相覆盖
   let queue: Promise<unknown> = Promise.resolve()
   const run = (change: (b: Book) => Book): Promise<boolean> => {
     const p = queue.then(() => commit(change)).then(
       () => true,
-      (e) => report(e).then(() => false),
+      (e) => {
+        report(e)
+        return false
+      },
     )
     queue = p
     return p
@@ -99,8 +109,7 @@ export const useContacts = create<State>((set, get) => {
         const b = api.isTauri ? await api.loadContacts() : (JSON.parse(localStorage.getItem(KEY) ?? 'null') as Book | null)
         set({ contacts: b?.contacts ?? [], ignored: b?.ignored ?? [], ready: true })
       } catch (e) {
-        const { useStore } = await import('./store')
-        useStore.setState({ error: `通讯录读取失败：${e}` })
+        onError?.(`通讯录读取失败：${e}`)
       }
     },
 

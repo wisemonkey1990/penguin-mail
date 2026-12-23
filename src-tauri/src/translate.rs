@@ -2,6 +2,7 @@
 
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::Url;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -84,8 +85,9 @@ fn no_thinking(url: &Url) -> Map<String, Value> {
     extra.as_object().cloned().unwrap_or_default()
 }
 
-fn request(url: &Url, path: &str, key: Option<&str>, body: Option<&Value>) -> Result<(u16, String), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+/// 全局复用翻译 HTTP 客户端，并行分段翻译时复用 TCP/TLS 连接
+static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         // 本机小模型可能很慢
         .timeout_global(Some(Duration::from_secs(180)))
@@ -95,7 +97,11 @@ fn request(url: &Url, path: &str, key: Option<&str>, body: Option<&Value>) -> Re
         .max_redirects_will_error(false)
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
-        .into();
+        .into()
+});
+
+fn request(url: &Url, path: &str, key: Option<&str>, body: Option<&Value>) -> Result<(u16, String), String> {
+    let agent = &*HTTP;
     let full = format!("{}{path}", url.as_str().trim_end_matches('/'));
     let auth = key.map(|k| format!("Bearer {k}"));
     let sent = match body {

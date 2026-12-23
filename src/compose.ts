@@ -76,6 +76,7 @@ export function buildCompose(mode: ComposeMode, account: Account, signature: str
   // 回复自己发出的邮件时，收件人应是原邮件的收件人
   const toSelf = mail.fromAddress.toLowerCase() === own.toLowerCase()
   const primary = toSelf ? split(mail.to) : [mail.fromAddress]
+  const refChain = [...new Set([...mail.references, ...(mail.messageId ? [mail.messageId] : [])].filter(Boolean))]
   if (mode === 'reply') {
     return {
       ...base,
@@ -84,6 +85,7 @@ export function buildCompose(mode: ComposeMode, account: Account, signature: str
       subject: prefix(mail.subject, 'Re'),
       html: sig + quote(mail, false),
       inReplyTo: mail.messageId,
+      references: refChain,
       from,
     }
   }
@@ -96,6 +98,7 @@ export function buildCompose(mode: ComposeMode, account: Account, signature: str
     subject: prefix(mail.subject, 'Re'),
     html: sig + quote(mail, false),
     inReplyTo: mail.messageId,
+    references: refChain,
     from,
   }
 }
@@ -112,6 +115,7 @@ export function restoreDraft(init: ComposeInit, out: OutMail): ComposeInit {
     plainText: out.html === null ? out.text : undefined,
     attachments: out.attachments.map((a) => ({ ...a, size: Math.floor((a.data.replace(/=+$/, '').length * 3) / 4) })),
     inReplyTo: out.in_reply_to ?? undefined,
+    references: out.references ?? init.references,
     forward: (out.forward as ComposeInit['forward']) ?? undefined,
     from: out.from ?? undefined,
   }

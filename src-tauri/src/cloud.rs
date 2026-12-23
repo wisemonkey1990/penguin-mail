@@ -2,10 +2,9 @@
 //!
 //! 服务端没有的东西在本机补：草稿和“标为未读”只存本机；没有回收站和垃圾箱，删除就是删除。
 
-use crate::mail::{AccountConfig, AttachmentItem, FolderSync, MailItem, OutMail};
+use crate::mail::{clean_html_to_text, AccountConfig, AttachmentItem, FolderSync, MailItem, OutMail};
 use crate::store::Store;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use mail_parser::decoders::html::html_to_text;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,7 +79,8 @@ pub fn normalize(base: &str) -> Result<String, String> {
 
 // ---------------------------------------------------------------- 请求与登录
 
-fn agent() -> ureq::Agent {
+/// 全局复用同一个 Agent，自动启用 HTTP/1.1 Keep-Alive 连接池与 TLS 会话复用
+static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(120)))
@@ -91,6 +91,10 @@ fn agent() -> ureq::Agent {
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
         .into()
+});
+
+fn agent() -> &'static ureq::Agent {
+    &HTTP
 }
 
 fn net(e: ureq::Error) -> Fail {
@@ -283,7 +287,7 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
     }
     // 发出的邮件没有 messageId，有的发信渠道会把它记在 resendEmailId 里
     let message_id = Some(text(v, "messageId")).filter(|s| !s.is_empty()).unwrap_or_else(|| Some(text(v, "resendEmailId")).filter(|s| s.contains('@')).unwrap_or(""));
-    let body = Some(text(v, "text")).filter(|t| !t.trim().is_empty()).map(str::to_string).unwrap_or_else(|| html_to_text(content));
+    let body = Some(text(v, "text")).filter(|t| !t.trim().is_empty()).map(str::to_string).unwrap_or_else(|| clean_html_to_text(content));
     let from_address = text(v, "sendEmail").to_string();
     let (unread, starred) = flags(v, folder);
     Some(MailItem {
@@ -316,6 +320,8 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
                 name: Some(text(a, "filename")).filter(|n| !n.is_empty()).unwrap_or("未命名附件").to_string(),
                 size: a["size"].as_u64().unwrap_or(0) as usize,
                 key: Some(text(a, "key").to_string()),
+                section: None,
+                encoding: None,
             })
             .collect(),
     })
@@ -344,7 +350,15 @@ fn page(cfg: &AccountConfig, pw: &str, main: u64, folder: &str, cursor: u32, siz
 pub fn sync_folder(cfg: &AccountConfig, pw: &str, folder: &str, limit: u32, validity: Option<u32>, known: &HashSet<u32>) -> Result<FolderSync, String> {
     let me = identity(cfg, pw)?;
     let main = me.addresses[0].id;
-    let mut out = FolderSync { uidvalidity: me.user_id, total: 0, window: vec![], fresh: vec![] };
+    let mut out = FolderSync {
+        uidvalidity: me.user_id,
+        total: 0,
+        uidnext: 0,
+        highest_modseq: 0,
+        flag_deltas_only: false,
+        window: vec![],
+        fresh: vec![],
+    };
     let mut cursor = 0;
     while out.window.len() < limit as usize {
         let size = PAGE.min(limit as usize - out.window.len());
@@ -464,25 +478,7 @@ pub fn delete_mails(cfg: &AccountConfig, pw: &str, ids: &[u32]) -> Result<(), St
 }
 
 fn mime(name: &str) -> &'static str {
-    match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
-        "pdf" => "application/pdf",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "txt" | "log" | "md" => "text/plain",
-        "csv" => "text/csv",
-        "zip" => "application/zip",
-        "doc" => "application/msword",
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xls" => "application/vnd.ms-excel",
-        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "ppt" => "application/vnd.ms-powerpoint",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "mp3" => "audio/mpeg",
-        "mp4" => "video/mp4",
-        _ => "application/octet-stream",
-    }
+    crate::mail::mime_for_filename(name)
 }
 
 fn escape(s: &str) -> String {
@@ -607,7 +603,7 @@ mod tests {
         };
         let out = |to: &str, subject: &str| OutMail {
             to: to.into(), cc: String::new(), bcc: String::new(), subject: subject.into(), text: "正文第一行\n第二行 <b>".into(),
-            html: None, attachments: vec![], in_reply_to: None, forward: None, draft_id: None, from: None,
+            html: None, attachments: vec![], in_reply_to: None, references: vec![], forward: None, draft_id: None, from: None,
         };
 
         assert!(test_connection(&me, "wrong-password").unwrap_err().contains("登录失败"));
@@ -636,15 +632,17 @@ mod tests {
 
         let got = store.load_folder(&peer.id, "inbox").unwrap().remove(0);
         assert_eq!((got.subject.as_str(), got.unread, got.delivered_to.as_str()), ("带附件和图片", true, peer.address.as_str()));
-        let html = got.html.clone().unwrap();
+        let html = store.get_body(&peer.id, "inbox", got.uid).unwrap().unwrap().html.clone().unwrap();
         assert!(html.contains(&format!("{base}/attachments/")), "{html}");
         assert_eq!(got.attachments.len(), 1, "{:?}", got.attachments);
-        assert_eq!(fetch_attachment(&peer, &got, 0).unwrap(), "附件内容".as_bytes());
-        let mut gone = got.clone();
+        let got_full = store.get(&peer.id, "inbox", got.uid).unwrap().unwrap();
+        assert_eq!(fetch_attachment(&peer, &got_full, 0).unwrap(), "附件内容".as_bytes());
+        let mut gone = got_full.clone();
         gone.attachments[0].key = Some("attachments/none.txt".into());
         assert!(fetch_attachment(&peer, &gone, 0).is_err());
         let plain = store.load_folder(&peer.id, "inbox").unwrap().remove(1);
-        assert!(plain.html.unwrap().contains("第二行 &lt;b&gt;"));
+        let plain_html = store.get_body(&peer.id, "inbox", plain.uid).unwrap().unwrap().html.unwrap();
+        assert!(plain_html.contains("第二行 &lt;b&gt;"));
 
         // 标记与批量（超过 D1 单条语句的参数上限）
         let ids: Vec<u32> = s.window.iter().map(|w| w.0).collect();
@@ -673,9 +671,11 @@ mod tests {
         println!("{ext:#?}");
         assert_eq!((ext.from_name.as_str(), ext.subject.as_str(), ext.delivered_to.as_str()), ("张三", "外部来信", "alias@example.com"));
         assert_eq!((ext.message_id.as_str(), &ext.references), ("ext-1@outside.com", &vec!["ext-0@outside.com".to_string()]));
-        assert!(ext.html.as_ref().unwrap().contains(&format!("{base}/attachments/")));
+        let ext_body = store.get_body(&me.id, "inbox", ext.uid).unwrap().unwrap();
+        assert!(ext_body.html.as_ref().unwrap().contains(&format!("{base}/attachments/")));
         assert_eq!(ext.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["报表.pdf"]);
-        assert_eq!(fetch_attachment(&me, &ext, 0).unwrap(), b"%PDF");
+        let ext_full = store.get(&me.id, "inbox", ext.uid).unwrap().unwrap();
+        assert_eq!(fetch_attachment(&me, &ext_full, 0).unwrap(), b"%PDF");
         // 用别名地址回复，自己发出的那封要能归到同一个会话
         let mut re = out(&peer.address, "Re: 外部来信");
         re.in_reply_to = Some(ext.message_id.clone());

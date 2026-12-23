@@ -33,12 +33,18 @@ interface RawMail {
   delivered_to?: string
   subject: string
   preview: string
-  body: string
-  html: string | null
+  body?: string
+  html?: string | null
   date: string
+  ts?: number
   unread: boolean
   starred: boolean
   attachments: { name: string; size: number }[]
+}
+
+export interface MailBody {
+  body: string
+  html: string | null
 }
 
 export interface Provider {
@@ -102,11 +108,12 @@ function toMail(fallbackAccount: string, r: RawMail): Mail {
     deliveredTo: r.delivered_to || undefined,
     subject: r.subject,
     preview: r.preview,
-    body: r.body.split(/\r?\n/).filter((l) => l.trim() !== ''),
+    body: r.body ? r.body.split(/\r?\n/).filter((l) => l.trim() !== '') : [],
     html: r.html ?? undefined,
+    bodyLoaded: r.body !== undefined,
     date,
     time,
-    ts,
+    ts: r.ts && r.ts > 0 ? r.ts : ts,
     unread: r.unread,
     starred: r.starred,
     attachments: r.attachments.map((a) => ({ name: a.name, size: formatSize(a.size) })),
@@ -127,16 +134,20 @@ export interface FolderView {
   mails: Mail[] | null
   /** 服务器上还有更早的邮件没载入 */
   hasMore: boolean
+  /** 本次同步被本地规则静音/自动处理的新邮件 UID（不弹桌面通知） */
+  mutedUids: number[]
 }
 
 interface RawFolder {
   items: RawMail[] | null
   has_more: boolean
+  muted_uids?: number[]
 }
 
 const toView = (accountId: string, r: RawFolder): FolderView => ({
   mails: r.items?.map((m) => toMail(accountId, m)) ?? null,
   hasMore: r.has_more,
+  mutedUids: r.muted_uids ?? [],
 })
 
 /** 增量同步；more 是额外往前载入几封更早的邮件，background 表示不是用户主动触发的 */
@@ -146,9 +157,26 @@ export const fetchFolder = async (accountId: string, folder: FolderKind, more = 
 export const cachedFolder = async (accountId: string, folder: FolderKind) =>
   toView(accountId, await invoke<RawFolder>('cached_folder', { accountId, folder }))
 
+/** 按主键毫秒级加载单封邮件正文与 HTML */
+export const getMailBody = (accountId: string, folder: FolderKind, uid: number) =>
+  invoke<MailBody | null>('get_mail_body', { accountId, folder, uid })
+
+/** 批量加载多封邮件正文（会话展开、相邻邮件预取） */
+export const getMailBodies = (refs: [string, FolderKind, number][]) =>
+  invoke<Record<string, MailBody>>('get_mail_bodies', { refs })
+
+/** 通讯录发现候选时只拉取每个发件人最近几封信的落款尾部 */
+export const contactBodyTails = () => invoke<Record<string, string>>('contact_body_tails')
+
 export async function searchMails(query: string, accountId: string | null, hasAttachment: boolean): Promise<Mail[]> {
   const raw = await invoke<RawMail[]>('search_mails', { query, accountId, hasAttachment })
   return raw.map((r) => toMail('', r))
+}
+
+/** 服务端 IMAP 历史搜索（突破本地最近 100 封窗口） */
+export async function searchServer(accountId: string, folder: FolderKind, query: string): Promise<Mail[]> {
+  const raw = await invoke<RawMail[]>('search_server', { accountId, folder, query })
+  return raw.map((r) => toMail(accountId, r))
 }
 
 /** 同一账号、同一文件夹里的一批邮件 */
@@ -169,10 +197,19 @@ const attachmentRef = (m: Mail, index: number) => ({
   index,
   name: m.attachments[index].name,
 })
+export interface AttachmentPreview {
+  kind: 'image' | 'text'
+  mime: string
+  data: string
+  truncated: boolean
+}
+
 /** 返回保存路径；另存为时用户取消则为 null */
 export const downloadAttachment = (m: Mail, index: number, saveAs: boolean) =>
   invoke<string | null>('download_attachment', { ...attachmentRef(m, index), saveAs })
 export const openAttachment = (m: Mail, index: number) => invoke<void>('open_attachment', attachmentRef(m, index))
+export const readAttachmentPreview = (m: Mail, index: number) =>
+  invoke<AttachmentPreview>('read_attachment_preview', attachmentRef(m, index))
 
 // ---------------------------------------------------------------- 发信
 
@@ -190,6 +227,7 @@ export interface OutMail {
   html: string | null
   attachments: OutAttachment[]
   in_reply_to: string | null
+  references?: string[] | null
   forward: { folder: string; uid: number } | null
   draft_id: string | null
   /** 用账号下的哪个地址发（仅 Cloud Mail） */
@@ -197,6 +235,67 @@ export interface OutMail {
 }
 
 export const sendMail = (accountId: string, out: OutMail) => invoke<void>('send_mail', { accountId, out })
+
+export interface OutboxEntry {
+  id: string
+  account_id: string
+  created_at: string
+  /** 0 表示失败待重发，> 0 表示定时发送的 Unix 毫秒时间戳 */
+  send_at: number
+  attempts: number
+  last_error: string
+  out: OutMail
+}
+
+export type MatchField = 'from' | 'to' | 'subject' | 'body' | 'has_attachment'
+
+export interface RuleCondition {
+  field: MatchField
+  value: string
+}
+
+export interface RuleActions {
+  mark_read: boolean
+  star: boolean
+  move_to: 'junk' | 'trash' | null
+  mute: boolean
+}
+
+export interface MailRule {
+  id: string
+  name: string
+  enabled: boolean
+  account_id: string | null
+  match_all: boolean
+  conditions: RuleCondition[]
+  actions: RuleActions
+}
+
+export interface StorageStats {
+  db_bytes: number
+  mail_count: number
+  html_count: number
+  html_raw_bytes: number
+  html_stored_bytes: number
+  outbox_count: number
+}
+
+export const listOutbox = () => invoke<OutboxEntry[]>('list_outbox')
+export const enqueueOutbox = (id: string, accountId: string, out: OutMail, lastError: string, sendAt = 0) =>
+  invoke<OutboxEntry>('enqueue_outbox', { id, accountId, out, lastError, sendAt })
+export const retryOutbox = (id: string) => invoke<void>('retry_outbox', { id })
+export const flushOutbox = () => invoke<{ sent: number; failed: number }>('flush_outbox')
+export const removeOutbox = (id: string) => invoke<void>('remove_outbox', { id })
+export const loadRules = () => (isTauri ? invoke<MailRule[]>('load_rules') : Promise.resolve([]))
+export const saveRules = (rules: MailRule[]) => (isTauri ? invoke<void>('save_rules', { rules }) : Promise.resolve())
+export const applyRulesNow = (accountId: string | null) =>
+  isTauri ? invoke<{ matched: number; affected: number }>('apply_rules_now', { accountId }) : Promise.resolve({ matched: 0, affected: 0 })
+export const getAiSummary = (accountId: string, folder: FolderKind, uid: number) =>
+  isTauri ? invoke<string | null>('get_ai_summary', { accountId, folder, uid }) : Promise.resolve(null)
+export const saveAiSummary = (accountId: string, folder: FolderKind, uid: number, summary: string) =>
+  isTauri ? invoke<void>('save_ai_summary', { accountId, folder, uid, summary }) : Promise.resolve()
+export const storageStats = () => invoke<StorageStats>('storage_stats')
+export const vacuumCache = () => invoke<StorageStats>('vacuum_cache')
 export const saveDraft = (accountId: string, draftId: string, out: OutMail) =>
   invoke<void>('save_draft', { accountId, draftId, out })
 export const discardDraft = (accountId: string, draftId: string) =>

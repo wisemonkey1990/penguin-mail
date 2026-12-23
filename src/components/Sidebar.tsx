@@ -1,5 +1,5 @@
-import { FileText, Inbox, Layers, Menu, Moon, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users } from 'lucide-react'
-import type { ComponentType, ReactNode } from 'react'
+import { Clock, FileText, Inbox, Layers, Menu, Moon, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users } from 'lucide-react'
+import { useMemo, type ComponentType, type ReactNode } from 'react'
 import { buildCompose } from '../compose'
 import { useContacts } from '../contacts'
 import { SIDEBAR, toggleSidebar, useDrawer } from '../layout'
@@ -67,16 +67,39 @@ export function SidebarDrawer() {
 }
 
 export function Sidebar({ width, collapsed }: { width: number; collapsed: boolean }) {
-  const { accounts, accountId, folder, mails, deleting, setAccount, setFolder, openCompose, setAddAccount, setSettings } =
-    useStore()
-  const { theme, set, signatures } = useSettings()
+  const accounts = useStore((s) => s.accounts)
+  const accountId = useStore((s) => s.accountId)
+  const folder = useStore((s) => s.folder)
+  const mails = useStore((s) => s.mails)
+  const deleting = useStore((s) => s.deleting)
+  const setAccount = useStore((s) => s.setAccount)
+  const setFolder = useStore((s) => s.setFolder)
+  const openCompose = useStore((s) => s.openCompose)
+  const setAddAccount = useStore((s) => s.setAddAccount)
+  const setSettings = useStore((s) => s.setSettings)
+  const outboxCount = useStore((s) => s.outbox.length)
+  const setOutboxOpen = useStore((s) => s.setOutboxOpen)
+  const theme = useSettings((s) => s.theme)
+  const set = useSettings((s) => s.set)
+  const signatures = useSettings((s) => s.signatures)
   const hasTrash = useStore(selectHasTrash)
   const folders = hasTrash ? allFolders : allFolders.filter((f) => f.kind !== 'junk' && f.kind !== 'trash')
   const dark = theme === 'dark'
   const book = useContacts((s) => s.open)
   const openBook = () => useContacts.setState({ open: true })
-  const unreadMails = mails.filter((m) => m.folder === 'inbox' && m.unread && !deleting.has(m.id))
-  const unreadOf = (id: string) => (id === ALL_ACCOUNTS ? unreadMails : unreadMails.filter((m) => m.accountId === id)).length
+  // 单次遍历按账号汇总未读数，避免渲染期对每个账号重复 filter 全量邮件
+  const unreadCounts = useMemo(() => {
+    let total = 0
+    const byAccount = new Map<string, number>()
+    for (const m of mails) {
+      if (m.folder === 'inbox' && m.unread && !deleting.has(m.id)) {
+        total++
+        byAccount.set(m.accountId, (byAccount.get(m.accountId) ?? 0) + 1)
+      }
+    }
+    return { total, byAccount }
+  }, [mails, deleting])
+  const unreadOf = (id: string) => (id === ALL_ACCOUNTS ? unreadCounts.total : (unreadCounts.byAccount.get(id) ?? 0))
   const unread = unreadOf(accountId)
   const tip = (label: string, id: string) => (unreadOf(id) ? `${label}（${unreadOf(id)} 封未读）` : label)
   const sender = accounts.find((a) => a.id === accountId) ?? accounts[0]
@@ -119,6 +142,11 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
         <button onClick={openBook} title="通讯录" aria-label="通讯录" className={btn(book)}>
           <Users size={18} />
         </button>
+        {outboxCount > 0 && (
+          <button onClick={() => setOutboxOpen(true)} title={`离线待发箱（${outboxCount} 封等待重发）`} aria-label="离线待发箱" className={btn(false)}>
+            <Unread count={outboxCount}><Clock size={18} /></Unread>
+          </button>
+        )}
         <div className="flex-1" />
         <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={btn(false)}>
           <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
@@ -172,6 +200,13 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
             <Users size={17} />
             <span className="flex-1 text-left">通讯录</span>
           </button>
+          {outboxCount > 0 && (
+            <button onClick={() => setOutboxOpen(true)} className="no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-hover">
+              <Clock size={17} className="text-accent" />
+              <span className="flex-1 text-left">离线待发箱</span>
+              <span className="text-xs font-semibold tabular-nums text-unread">{outboxCount}</span>
+            </button>
+          )}
         </nav>
 
         <div className="mb-1 mt-5 px-3 text-xs text-muted">账号</div>

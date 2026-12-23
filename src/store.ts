@@ -1,9 +1,9 @@
 import { create } from 'zustand'
 import * as api from './api'
-import { accounts as demoAccounts, mails as demoMails } from './mockData'
-import { useContacts } from './contacts'
-import { enqueue } from './pending'
+import { bindContactsNotice, useContacts } from './contacts'
 import { isSingle } from './layout'
+import { accounts as demoAccounts, mails as demoMails } from './mockData'
+import { enqueue } from './pending'
 import { playScene } from './scene'
 import { useSettings } from './settings'
 import { threadsOf } from './threads'
@@ -11,9 +11,21 @@ import { ALL_ACCOUNTS, type Account, type ComposeInit, type FolderKind, type Mai
 
 export type Filter = 'all' | 'unread' | 'read'
 
+export interface CachedBody {
+  body: string[]
+  html?: string
+}
+
+/** 前端最多在内存里保留 60 封邮件的完整正文/HTML（LRU 淘汰），把常驻内存压到极低 */
+const MAX_BODY_CACHE = 60
+const bodyOrder: string[] = []
+const bodyLoading = new Set<string>()
+
 interface State {
   accounts: Account[]
   mails: Mail[]
+  /** 按需加载并受 LRU 上限保护的正文缓存（mail.id → body/html） */
+  bodies: Record<string, CachedBody>
   /** 具体账号 id，或 ALL_ACCOUNTS（统一收件箱） */
   accountId: string
   folder: FolderKind
@@ -21,6 +33,9 @@ interface State {
   query: string
   onlyAttachments: boolean
   searchResults: Mail[] | null
+  serverSearching: boolean
+  outbox: api.OutboxEntry[]
+  outboxOpen: boolean
   selectedId: string | null
   /** 专注阅读：隐藏邮件列表，只看当前邮件 */
   focused: boolean
@@ -36,14 +51,24 @@ interface State {
   compose: ComposeInit | null
   addAccountOpen: boolean
   settingsOpen: boolean
+  paletteOpen: boolean
   syncing: boolean
   error: string | null
   lastSync: string
   toast: string | null
 
   init: () => Promise<void>
-  sync: (opts?: { notify?: boolean }) => Promise<void>
+  sync: (opts?: { notify?: boolean; accountId?: string }) => Promise<void>
   loadMore: () => Promise<void>
+  searchOnServer: () => Promise<void>
+  ensureBodies: (mails: Mail[]) => Promise<void>
+  refreshOutbox: () => Promise<void>
+  saveToOutbox: (id: string, accountId: string, out: api.OutMail, lastError: string, sendAt?: number) => Promise<void>
+  retryOutboxItem: (id: string) => Promise<void>
+  removeOutboxItem: (id: string) => Promise<void>
+  flushOutboxQueue: () => Promise<void>
+  reloadCachedInbox: () => Promise<void>
+  setOutboxOpen: (open: boolean) => void
   addAccount: (config: api.AccountConfig, password: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
   setAccount: (id: string) => void
@@ -74,6 +99,7 @@ interface State {
   closeCompose: () => void
   setAddAccount: (open: boolean) => void
   setSettings: (open: boolean) => void
+  setPaletteOpen: (open: boolean) => void
   showToast: (msg: string) => void
 }
 
@@ -120,11 +146,24 @@ function batches(list: Mail[]) {
 }
 const toBatch = ({ accountId, folder, uids }: api.Batch): api.Batch => ({ accountId, folder, uids })
 
-/** 在当前列表和搜索结果里找邮件（搜索结果可能来自还没打开过的文件夹） */
+/** 在当前列表和搜索结果里找邮件（不分配合并数组） */
+export function findMail(s: Pick<State, 'mails' | 'searchResults'>, id: string | null): Mail | undefined {
+  if (!id) return undefined
+  return s.mails.find((m) => m.id === id) ?? s.searchResults?.find((m) => m.id === id)
+}
+
+/** 把按需加载的正文/HTML 合并到邮件对象上（用于回复引用、翻译、联系人落款等） */
+export function hydrateMail(s: Pick<State, 'bodies'>, m: Mail): Mail {
+  const hit = s.bodies[m.id]
+  if (!hit) return m
+  return { ...m, body: hit.body, html: hit.html, bodyLoaded: true }
+}
+
 const lookup = (s: State, ids: string[]) => {
   const want = new Set(ids)
   const found = new Map<string, Mail>()
-  for (const m of [...(s.searchResults ?? []), ...s.mails]) if (want.has(m.id)) found.set(m.id, m)
+  if (s.searchResults) for (const m of s.searchResults) if (want.has(m.id)) found.set(m.id, m)
+  for (const m of s.mails) if (want.has(m.id)) found.set(m.id, m)
   return [...found.values()]
 }
 
@@ -145,10 +184,13 @@ const syncTargets = (s: State) => (s.accountId === ALL_ACCOUNTS ? s.accounts.map
 const realFolder = (f: FolderKind): FolderKind => (f === 'starred' ? 'inbox' : f)
 
 let searchSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
 /** 与 index.css 里 .row-exit 的总时长一致 */
 const EXIT_MS = 300
 /** 删除、移动后可以撤销的时间 */
 const UNDO_MS = 5000
+/** 切换回最近 15 秒内刚同步过的文件夹时直接用缓存，避免重复敲服务器 */
+const FOLDER_COOLDOWN_MS = 15_000
 const folderLabel: Record<FolderKind, string> = {
   inbox: '收件箱', starred: '星标邮件', drafts: '草稿箱', sent: '已发送', junk: '垃圾邮件', trash: '已删除',
 }
@@ -158,6 +200,7 @@ let anchor: string | null = null
 const composeQueue: ComposeInit[] = []
 /** 同一文件夹同时只跑一个同步 */
 const syncing = new Map<string, Promise<Mail[]>>()
+const syncedAt = new Map<string, number>()
 
 const synced = new Set<string>()
 /** 已经提醒过的邮件：几个同步同时跑时不重复弹 */
@@ -184,22 +227,38 @@ async function syncFolder(accountId: string, folder: FolderKind, more = 0, backg
 
 async function fetchInto(accountId: string, folder: FolderKind, more: number, background: boolean): Promise<Mail[]> {
   const view = await api.fetchFolder(accountId, folder, more, background)
-  // 比本地最新一封还新的才算新邮件：往前载入的旧邮件不能当成新邮件通知
   const newest = Math.max(0, ...useStore.getState().mails.filter((m) => m.accountId === accountId && m.folder === folder).map((m) => m.uid))
   applyView(accountId, folder, view)
-  // 刚添加的账号第一次同步，拿到的都是以前的邮件，不提醒
   const key = folderKey(accountId, folder)
+  syncedAt.set(key, Date.now())
   const first = !synced.has(key) && newest === 0
   synced.add(key)
   if (first) return []
-  return view.mails?.filter((m) => m.unread && m.uid > newest) ?? []
+  const muted = new Set(view.mutedUids)
+  return view.mails?.filter((m) => m.unread && m.uid > newest && !muted.has(m.uid)) ?? []
 }
 
 function applyView(accountId: string, folder: FolderKind, view: api.FolderView) {
-  useStore.setState((s) => ({
-    mails: view.mails ? replaceFolder(s.mails, accountId, folder, view.mails) : s.mails,
-    hasMore: { ...s.hasMore, [folderKey(accountId, folder)]: view.hasMore },
-  }))
+  useStore.setState((s) => {
+    if (!view.mails) {
+      return { hasMore: { ...s.hasMore, [folderKey(accountId, folder)]: view.hasMore } }
+    }
+    const nextMails = replaceFolder(s.mails, accountId, folder, view.mails)
+    // 清理已经不在列表里的历史 deleting id，防止长时间运行内存泄漏
+    const liveIds = new Set(nextMails.map((m) => m.id))
+    const nextDeleting = s.deleting.size ? new Set([...s.deleting].filter((id) => liveIds.has(id))) : s.deleting
+    return {
+      mails: nextMails,
+      deleting: nextDeleting,
+      hasMore: { ...s.hasMore, [folderKey(accountId, folder)]: view.hasMore },
+    }
+  })
+}
+
+function touchBodyOrder(id: string) {
+  const idx = bodyOrder.indexOf(id)
+  if (idx >= 0) bodyOrder.splice(idx, 1)
+  bodyOrder.push(id)
 }
 
 /** 移动或删除：先从列表里滑出，倒计时结束才真正发给服务器；to 为 null 是删除 */
@@ -210,9 +269,7 @@ function relocate(ids: string[], to: FolderKind | null) {
   const gone = new Set(list.map((m) => m.id))
   const current = before.selectedId !== null && gone.has(before.selectedId) ? before.selectedId : null
 
-  // 专注阅读时接着看下一封（没有就上一封），否则取消选中
   let neighbor: Mail | undefined
-  // 只删会话里的一封：留在这个会话里
   const rest = current ? rowMails(before, current).find((m) => !gone.has(m.id)) : undefined
   if (rest) neighbor = rest
   else if (before.focused && current) {
@@ -242,7 +299,6 @@ function relocate(ids: string[], to: FolderKind | null) {
   enqueue(label, UNDO_MS, {
     undo: () => {
       restore(gone)
-      // 专注阅读里撤销时回到刚才那封
       if (current && neighbor && useStore.getState().selectedId === neighbor.id) useStore.setState({ selectedId: current })
     },
     commit: async () => {
@@ -256,7 +312,6 @@ function relocate(ids: string[], to: FolderKind | null) {
           continue
         }
         await new Promise((r) => setTimeout(r, Math.max(0, EXIT_MS - (Date.now() - started))))
-        // id 留在 deleting 里：之前就发出的同步请求可能把它带回来，不能让它重新出现
         useStore.setState((s) => ({
           mails: s.mails.filter((x) => !b.ids.has(x.id)),
           searchResults: s.searchResults?.filter((x) => !b.ids.has(x.id)) ?? null,
@@ -269,13 +324,17 @@ function relocate(ids: string[], to: FolderKind | null) {
 
 export const useStore = create<State>((set, get) => ({
   accounts: api.isTauri ? [] : demoAccounts,
-  mails: api.isTauri ? [] : demoMails,
+  mails: api.isTauri ? [] : demoMails.map((m) => ({ ...m, bodyLoaded: true })),
+  bodies: {},
   accountId: api.isTauri ? '' : demoAccounts[0].id,
   folder: 'inbox',
   filter: 'all',
   query: '',
   onlyAttachments: false,
   searchResults: null,
+  serverSearching: false,
+  outbox: [],
+  outboxOpen: false,
   selectedId: null,
   focused: false,
   fresh: new Set(),
@@ -286,18 +345,25 @@ export const useStore = create<State>((set, get) => ({
   compose: null,
   addAccountOpen: false,
   settingsOpen: false,
+  paletteOpen: false,
   syncing: false,
   error: null,
   lastSync: '',
   toast: null,
 
   init: async () => {
+    bindContactsNotice(
+      (msg) => get().showToast(msg),
+      (msg) => set({ error: msg }),
+    )
     if (!api.isTauri) return
     const list = (await api.listAccounts()).map(toAccount)
     set({ accounts: list, accountId: list[0]?.id ?? '', addAccountOpen: list.length === 0 })
-    // 先用本地缓存秒开，再联网同步
-    await Promise.all(list.map(async (a) => applyView(a.id, 'inbox', await api.cachedFolder(a.id, 'inbox'))))
-    // 已发送用来补全会话，读不到也不影响收件箱
+    // 先用本地缓存秒开（仅摘要，零大正文 IPC），同时载入待发箱，再联网同步
+    await Promise.all([
+      ...list.map(async (a) => applyView(a.id, 'inbox', await api.cachedFolder(a.id, 'inbox'))),
+      get().refreshOutbox().catch(() => {}),
+    ])
     await Promise.all(list.map(async (a) => applyView(a.id, 'sent', await api.cachedFolder(a.id, 'sent')))).catch(() => {})
     if (list.length) await get().sync()
   },
@@ -306,13 +372,16 @@ export const useStore = create<State>((set, get) => ({
     const s = get()
     if (!api.isTauri || !s.accountId) return
     const folder = realFolder(s.folder)
-    // 当前文件夹之外，所有账号的收件箱也一起检查，这样停在哪里都能收到新邮件提醒
     const jobs = new Map<string, [string, FolderKind]>()
-    for (const id of syncTargets(s)) jobs.set(folderKey(id, folder), [id, folder])
-    for (const a of s.accounts) jobs.set(folderKey(a.id, 'inbox'), [a.id, 'inbox'])
-    // 会话里要有自己的回复，顺带更新已发送；定时轮询时跳过，少连几次服务器
-    if (!opts?.notify && useSettings.getState().threads && folder === 'inbox') {
-      for (const id of syncTargets(s)) void syncFolder(id, 'sent').catch(() => {})
+    if (opts?.accountId) {
+      // IDLE 精准推送：只同步触发通知的那个账号的收件箱，不再全账号重扫
+      jobs.set(folderKey(opts.accountId, 'inbox'), [opts.accountId, 'inbox'])
+    } else {
+      for (const id of syncTargets(s)) jobs.set(folderKey(id, folder), [id, folder])
+      for (const a of s.accounts) jobs.set(folderKey(a.id, 'inbox'), [a.id, 'inbox'])
+      if (!opts?.notify && useSettings.getState().threads && folder === 'inbox') {
+        for (const id of syncTargets(s)) void syncFolder(id, 'sent').catch(() => {})
+      }
     }
     const added: Mail[] = []
     let error: string | null = null
@@ -322,16 +391,110 @@ export const useStore = create<State>((set, get) => ({
           const fresh = await syncFolder(id, f, 0, opts?.notify)
           if (f === 'inbox') added.push(...fresh)
         } catch (e) {
-          // 一个账号出错不影响其他账号
           const name = s.accounts.length > 1 ? `${s.accounts.find((a) => a.id === id)?.name ?? id}：` : ''
           error ??= name + String(e)
         }
       }),
     )
     set(error ? { error } : { error: null, lastSync: new Date().toTimeString().slice(0, 8) })
+    // 联网同步成功后若有到期或离线待发邮件，自动在后台补发
+    const now = Date.now()
+    if (!error && get().outbox.some((e) => e.send_at === 0 || e.send_at <= now)) void get().flushOutboxQueue()
     if (opts?.notify && added.length && document.hasFocus()) playScene('arrive')
     if (opts?.notify && added.length && useSettings.getState().notify) void notifyNew(added)
   },
+
+  searchOnServer: async () => {
+    const s = get()
+    const q = s.query.trim()
+    if (!api.isTauri || !q || s.serverSearching) return
+    const folder = realFolder(s.folder)
+    const targets = syncTargets(s).filter((id) => !s.accounts.find((a) => a.id === id)?.cloud)
+    if (!targets.length) {
+      s.showToast('当前账号为 Cloud Mail，请点“加载更早的邮件”后再搜索')
+      return
+    }
+    set({ serverSearching: true })
+    try {
+      const merged = new Map<string, Mail>((s.searchResults ?? []).map((m) => [m.id, m]))
+      let remoteAdded = 0
+      await Promise.all(
+        targets.map(async (id) => {
+          const hits = await api.searchServer(id, folder, q)
+          for (const m of hits) {
+            if (!merged.has(m.id)) remoteAdded++
+            merged.set(m.id, m)
+          }
+        }),
+      )
+      set({ searchResults: [...merged.values()] })
+      s.showToast(remoteAdded > 0 ? `在服务器上又找到 ${remoteAdded} 封更早的邮件` : '服务器上没有更多匹配的邮件')
+    } catch (e) {
+      s.showToast(`服务器搜索失败：${e}`)
+    } finally {
+      set({ serverSearching: false })
+    }
+  },
+
+  refreshOutbox: async () => {
+    if (!api.isTauri) return
+    const list = await api.listOutbox()
+    set({ outbox: list })
+  },
+
+  saveToOutbox: async (id, accountId, out, lastError, sendAt = 0) => {
+    if (!api.isTauri) return
+    await api.enqueueOutbox(id, accountId, out, lastError, sendAt)
+    await get().refreshOutbox()
+    if (sendAt > 0) {
+      const d = new Date(sendAt)
+      const label = `${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`
+      get().showToast(`已排程定时发送（${label}），最小化到托盘也会准点发出`)
+    } else {
+      get().showToast('已存入待发箱，网络恢复后将自动发送')
+    }
+  },
+
+  retryOutboxItem: async (id) => {
+    if (!api.isTauri) return
+    try {
+      await api.retryOutbox(id)
+      await get().refreshOutbox()
+      get().showToast('待发邮件已发出')
+      playScene('send')
+      setTimeout(() => void get().sync(), 2500)
+    } catch (e) {
+      await get().refreshOutbox()
+      get().showToast(`重试发送失败：${e}`)
+    }
+  },
+
+  removeOutboxItem: async (id) => {
+    if (!api.isTauri) return
+    await api.removeOutbox(id)
+    await get().refreshOutbox()
+  },
+
+  flushOutboxQueue: async () => {
+    if (!api.isTauri || !get().outbox.length) return
+    try {
+      const res = await api.flushOutbox()
+      await get().refreshOutbox()
+      if (res.sent > 0) {
+        get().showToast(`待发箱已自动发出 ${res.sent} 封邮件`)
+        playScene('send')
+      }
+    } catch {
+      /* 下次同步再试 */
+    }
+  },
+
+  reloadCachedInbox: async () => {
+    if (!api.isTauri) return
+    await Promise.all(get().accounts.map(async (a) => applyView(a.id, 'inbox', await api.cachedFolder(a.id, 'inbox'))))
+  },
+
+  setOutboxOpen: (outboxOpen) => set({ outboxOpen }),
 
   loadMore: async () => {
     const s = get()
@@ -351,6 +514,45 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  ensureBodies: async (list) => {
+    if (!api.isTauri || !list.length) return
+    const cur = get().bodies
+    const need: Mail[] = []
+    for (const m of list) {
+      if (m.bodyLoaded || cur[m.id] || bodyLoading.has(m.id)) {
+        if (cur[m.id]) touchBodyOrder(m.id)
+        continue
+      }
+      bodyLoading.add(m.id)
+      need.push(m)
+    }
+    if (!need.length) return
+    try {
+      const refs: [string, FolderKind, number][] = need.map((m) => [m.accountId, m.folder, m.uid])
+      const loaded = await api.getMailBodies(refs)
+      set((s) => {
+        const next = { ...s.bodies }
+        for (const m of need) {
+          const raw = loaded[m.id]
+          next[m.id] = raw
+            ? {
+                body: raw.body ? raw.body.split(/\r?\n/).filter((l) => l.trim() !== '') : [],
+                html: raw.html ?? undefined,
+              }
+            : { body: [], html: undefined }
+          touchBodyOrder(m.id)
+        }
+        while (bodyOrder.length > MAX_BODY_CACHE) {
+          const evict = bodyOrder.shift()
+          if (evict && evict !== s.selectedId) delete next[evict]
+        }
+        return { bodies: next }
+      })
+    } finally {
+      for (const m of need) bodyLoading.delete(m.id)
+    }
+  },
+
   addAccount: async (config, password) => {
     await api.addAccount(config, password)
     const list = (await api.listAccounts()).map(toAccount)
@@ -361,12 +563,17 @@ export const useStore = create<State>((set, get) => ({
   removeAccount: async (id) => {
     await api.removeAccount(id)
     const list = (await api.listAccounts()).map(toAccount)
-    set((s) => ({
-      accounts: list,
-      mails: s.mails.filter((m) => m.accountId !== id),
-      accountId: s.accountId === id ? (list[0]?.id ?? '') : s.accountId,
-      addAccountOpen: list.length === 0,
-    }))
+    set((s) => {
+      const nextBodies: Record<string, CachedBody> = {}
+      for (const [k, v] of Object.entries(s.bodies)) if (!k.startsWith(`${id}|`)) nextBodies[k] = v
+      return {
+        accounts: list,
+        mails: s.mails.filter((m) => m.accountId !== id),
+        bodies: nextBodies,
+        accountId: s.accountId === id ? (list[0]?.id ?? '') : s.accountId,
+        addAccountOpen: list.length === 0,
+      }
+    })
   },
 
   setAccount: (accountId) => {
@@ -383,7 +590,7 @@ export const useStore = create<State>((set, get) => ({
   setFilter: (filter) => set({ filter, checked: new Set() }),
   setQuery: (query) => {
     set({ query, checked: new Set() })
-    void runSearch()
+    scheduleSearch()
   },
   setOnlyAttachments: (onlyAttachments) => {
     set({ onlyAttachments })
@@ -391,14 +598,20 @@ export const useStore = create<State>((set, get) => ({
   },
 
   select: (id) => {
-    const unread = rowMails(get(), id).filter((m) => m.unread).map((m) => m.id)
+    const s = get()
+    const unread = rowMails(s, id).filter((m) => m.unread).map((m) => m.id)
     set({ selectedId: id, fresh: new Set(unread) })
     if (unread.length) get().setFlags(unread, 'seen', true)
+    // 秒级加载当前会话正文 + 静默预取上下相邻两封，J/K 切换零等待
+    const currentThread = threadMails(get(), id)
+    const { list, index } = position(get())
+    const neighbors = [list[index + 1], list[index - 1]].filter((m): m is Mail => !!m)
+    void get().ensureBodies([...currentThread, ...neighbors])
   },
 
   openMail: (id) => {
     const s = get()
-    const mail = s.mails.find((m) => m.id === id)
+    const mail = findMail(s, id)
     if (!mail) return
     useContacts.setState({ open: false })
     set({
@@ -417,7 +630,6 @@ export const useStore = create<State>((set, get) => ({
   },
 
   toggleStar: (id) => {
-    // 会话里任何一封有星标都算已加；取消时全部取消
     const starred = rowMails(get(), id).filter((m) => m.starred).map((m) => m.id)
     if (starred.length) get().setFlags(starred, 'flagged', false)
     else get().setFlags([id], 'flagged', true)
@@ -441,7 +653,6 @@ export const useStore = create<State>((set, get) => ({
           }
         },
         (e) => {
-          // 服务器同步失败时回滚
           for (const id of b.ids) overlay.delete(id)
           set((s) => ({ ...patch(s, b.ids, undone), error: String(e) }))
         },
@@ -476,7 +687,6 @@ export const useStore = create<State>((set, get) => ({
     if (!open) return set({ compose: init })
     if (init.draftId === open.draftId) return
     if (init.error || init.attachments) {
-      // 撤销发送或发送失败要恢复的邮件不能丢，排队等当前这封关掉
       composeQueue.push(init)
       get().showToast('关闭当前写信窗后，会重新打开刚才那封邮件')
     } else get().showToast('请先发送或关闭正在写的邮件')
@@ -484,31 +694,48 @@ export const useStore = create<State>((set, get) => ({
   closeCompose: () => set({ compose: composeQueue.shift() ?? null }),
   setAddAccount: (addAccountOpen) => set({ addAccountOpen }),
   setSettings: (settingsOpen) => set({ settingsOpen }),
+  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   showToast: (toast) => {
     set({ toast })
     setTimeout(() => get().toast === toast && set({ toast: null }), 4000)
   },
 }))
 
-/** 切换账号/文件夹：先读缓存立刻显示，再联网同步 */
+/** 切换账号/文件夹：并发读缓存立刻显示；若刚同步过则跳过多余网络往返 */
 async function loadFolderThenSync() {
   const s = useStore.getState()
-  if (api.isTauri && s.accountId) {
-    const folder = realFolder(s.folder)
-    for (const id of syncTargets(s)) {
-      applyView(id, folder, await api.cachedFolder(id, folder))
-    }
-  }
-  await useStore.getState().sync()
+  if (!api.isTauri || !s.accountId) return
+  const folder = realFolder(s.folder)
+  const targets = syncTargets(s)
+  await Promise.all(targets.map(async (id) => applyView(id, folder, await api.cachedFolder(id, folder))))
+  const now = Date.now()
+  const needsSync = targets.some((id) => now - (syncedAt.get(folderKey(id, folder)) ?? 0) > FOLDER_COOLDOWN_MS)
+  if (needsSync) await useStore.getState().sync()
 }
 
 /** 当前列表后面服务器上是否还有更早的邮件 */
 export const selectHasMore = (s: State) => syncTargets(s).some((id) => s.hasMore[folderKey(id, realFolder(s.folder))])
 
 /** 所有账号收件箱的未读总数 */
-export const selectUnread = (s: State) => s.mails.filter((m) => m.folder === 'inbox' && m.unread && !s.deleting.has(m.id)).length
+export const selectUnread = (s: State) => {
+  let n = 0
+  for (const m of s.mails) if (m.folder === 'inbox' && m.unread && !s.deleting.has(m.id)) n++
+  return n
+}
 
-/** 全文搜索（桌面端走 SQLite FTS，浏览器预览时只做本地过滤） */
+/** 搜索防抖：连续打字或拼音输入法组合时不反复敲 SQLite IPC */
+function scheduleSearch() {
+  if (searchTimer) clearTimeout(searchTimer)
+  const q = useStore.getState().query.trim()
+  if (!api.isTauri || !q) {
+    searchSeq++
+    useStore.setState({ searchResults: null })
+    return
+  }
+  searchTimer = setTimeout(() => void runSearch(), 150)
+}
+
+/** 全文搜索（桌面端走 SQLite FTS + 操作符解析，浏览器预览时只做本地过滤） */
 async function runSearch() {
   const { query, onlyAttachments, accountId } = useStore.getState()
   if (!api.isTauri || !query.trim()) {
@@ -601,7 +828,6 @@ export function selectVisible(s: State): Mail[] {
     s.mails.filter((m) => {
       if (s.accountId !== ALL_ACCOUNTS && m.accountId !== s.accountId) return false
       if (s.folder === 'starred' ? !m.starred : m.folder !== s.folder) return false
-      // 当前选中的邮件始终留在列表里：“未读”筛选下一点开就消失会让下面的邮件顺位上移，双击会点到别的邮件
       if (!open.has(m.id) && s.filter === 'unread' && !m.unread) return false
       if (!open.has(m.id) && s.filter === 'read' && m.unread) return false
       if (s.onlyAttachments && m.attachments.length === 0) return false
@@ -615,7 +841,6 @@ export function selectVisible(s: State): Mail[] {
 /** 当前邮件在列表里的位置 */
 export function position(s: State): { list: Mail[]; index: number } {
   const list = selectVisible(s).filter((m) => !s.deleting.has(m.id))
-  // 会话来了新邮件后，代表这一行的邮件会变，选中的仍是同一行
   const row = new Set(s.selectedId ? rowMails(s, s.selectedId).map((m) => m.id) : [])
   return { list, index: list.findIndex((m) => row.has(m.id)) }
 }

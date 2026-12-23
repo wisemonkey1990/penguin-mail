@@ -34,8 +34,11 @@ export interface Mail {
   deliveredTo?: string
   subject: string
   preview: string
+  /** 列表摘要阶段为空，打开阅读时从本地 SQLite 秒级按需加载并缓存 */
   body: string[]
   html?: string
+  /** 正文是否已载入前端内存 */
+  bodyLoaded?: boolean
   date: string
   time: string
   ts: number
@@ -52,6 +55,8 @@ export interface ComposeInit {
   /** 初始 HTML（已转义/可信），如签名与引用 */
   html: string
   inReplyTo?: string
+  /** 完整的会话引用链（RFC 5322 References），防止多轮回复断链 */
+  references?: string[]
   forward?: { folder: FolderKind; uid: number }
   /** 撤销发送或发送失败后重新打开时，恢复的内容 */
   bcc?: string

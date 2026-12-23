@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { isTauri, quitAck, quitApp, showWindow, toggleFullscreen } from './api'
 import { showUnread } from './badge'
 import { AddAccount } from './components/AddAccount'
+import { CommandPalette } from './components/CommandPalette'
 import { Compose } from './components/Compose'
 import { ContactDialog, Contacts } from './components/Contacts'
 import { MailList } from './components/MailList'
 import { Morph } from './components/Morph'
+import { OutboxDialog } from './components/OutboxDialog'
 import { Reader } from './components/Reader'
 import { SettingsDialog } from './components/Settings'
 import { Sidebar, SidebarDrawer } from './components/Sidebar'
@@ -16,7 +18,7 @@ import { isSingle, LIST, SIDEBAR, toggleSidebar, useDrawer, useLayout } from './
 import { flushPending, undoLast, usePending } from './pending'
 import { usePresence } from './presence'
 import { initSettings, useSettings } from './settings'
-import { expandRows, selectUnread, threadMails, useStore } from './store'
+import { expandRows, findMail, hydrateMail, selectUnread, threadMails, useStore } from './store'
 import { translateMail } from './translate'
 
 /** 全局快捷键：在输入框、编辑区里打字时不触发 */
@@ -25,11 +27,18 @@ function useShortcuts() {
     const onKey = (e: KeyboardEvent) => {
       const s = useStore.getState()
       if (e.key === 'Escape') {
-        if (useDrawer.getState().open) useDrawer.setState({ open: false })
+        if (s.paletteOpen) s.setPaletteOpen(false)
+        else if (s.outboxOpen) s.setOutboxOpen(false)
+        else if (useDrawer.getState().open) useDrawer.setState({ open: false })
         else if (useContacts.getState().dialog) useContacts.setState({ dialog: null })
         else if (s.settingsOpen) s.setSettings(false)
         else if (s.checked.size) s.clearChecked()
         else if ((s.focused || (isSingle() && s.selectedId)) && !s.compose && !s.addAccountOpen) s.back()
+        return
+      }
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        s.setPaletteOpen(!s.paletteOpen)
         return
       }
       if (e.key === 'F11') {
@@ -59,7 +68,7 @@ function useShortcuts() {
         s.checkAll()
         return
       }
-      if (e.ctrlKey || e.metaKey || e.altKey || s.compose || s.addAccountOpen || s.settingsOpen) return
+      if (e.ctrlKey || e.metaKey || e.altKey || s.compose || s.addAccountOpen || s.settingsOpen || s.paletteOpen) return
       if (e.key === 'F5') {
         e.preventDefault()
         void s.sync()
@@ -89,12 +98,13 @@ function useShortcuts() {
         e.preventDefault()
         s.setFlags(expandRows(s, [...s.checked]), 'seen', false)
       } else if (mail && account) {
-        if (key === 'r') {
+        if (key === 'r' || key === 'f') {
           e.preventDefault()
-          s.openCompose(buildCompose(e.shiftKey ? 'replyAll' : 'reply', account, sig(account.id), mail))
-        } else if (key === 'f') {
-          e.preventDefault()
-          s.openCompose(buildCompose('forward', account, sig(account.id), mail))
+          const mode = key === 'f' ? 'forward' : e.shiftKey ? 'replyAll' : 'reply'
+          void s.ensureBodies([mail]).then(() => {
+            const full = hydrateMail(useStore.getState(), mail)
+            useStore.getState().openCompose(buildCompose(mode, account, sig(account.id), full))
+          })
         } else if (key === 't' && mail.folder !== 'drafts') {
           e.preventDefault()
           void translateMail(mail)
@@ -116,7 +126,11 @@ function useShortcuts() {
 }
 
 export default function App() {
-  const { init, sync, syncing, error, toast } = useStore()
+  const init = useStore((s) => s.init)
+  const sync = useStore((s) => s.sync)
+  const syncing = useStore((s) => s.syncing)
+  const error = useStore((s) => s.error)
+  const toast = useStore((s) => s.toast)
   useShortcuts()
   const toastBox = usePresence(!!toast)
   const [toastText, setToastText] = useState('')
@@ -128,12 +142,12 @@ export default function App() {
   const unread = useStore(selectUnread)
   useEffect(() => showUnread(unread), [unread])
   const focused = useStore((s) => s.focused)
-  const hasMail = useStore((s) => [...s.mails, ...(s.searchResults ?? [])].some((m) => m.id === s.selectedId))
+  const hasMail = useStore((s) => !!findMail(s, s.selectedId))
   const layout = useLayout(focused && hasMail)
   // 窄窗口一次只显示一栏：选中邮件就是在阅读
   const book = useContacts((s) => s.open)
   const reading = !book && hasMail && (focused || layout.single)
-  const { set } = useSettings()
+  const set = useSettings((s) => s.set)
 
   // 邮件在别处被删掉等情况下退出专注阅读，避免下次一点邮件就直接进去
   useEffect(() => {
@@ -145,16 +159,45 @@ export default function App() {
     void init()
     void useContacts.getState().load()
 
-    // 兜底轮询（IDLE 不可用或断线时）+ 切回窗口时同步
+    // 兜底轮询（IDLE 不可用或断线时）+ 切回窗口时按 20 秒冷却节流同步，防止频繁 Alt-Tab 引发同步风暴
     const t = setInterval(() => void useStore.getState().sync({ notify: true }), 60_000)
-    const onFocus = () => void useStore.getState().sync({ notify: true })
+    let lastFocusSync = Date.now()
+    const onFocus = () => {
+      const now = Date.now()
+      if (now - lastFocusSync < 20_000) return
+      lastFocusSync = now
+      void useStore.getState().sync({ notify: true })
+    }
     window.addEventListener('focus', onFocus)
 
-    // 后端的 IMAP IDLE 推送：有新邮件立刻同步并通知
+    // 后端的 IMAP IDLE 推送：精准同步收到推送的那个账号
     const unlisten: (() => void)[] = []
     if (isTauri) {
       void import('@tauri-apps/api/event').then(async ({ listen }) => {
-        unlisten.push(await listen('new-mail', () => void useStore.getState().sync({ notify: true })))
+        unlisten.push(
+          await listen<string>('new-mail', (e) =>
+            void useStore.getState().sync({ notify: true, accountId: typeof e.payload === 'string' && e.payload ? e.payload : undefined }),
+          ),
+        )
+        unlisten.push(
+          await listen<{ accountId: string; error: string }>('account-auth-error', (e) => {
+            if (!e.payload) return
+            const acct = useStore.getState().accounts.find((a) => a.id === e.payload.accountId)
+            useStore.setState({ error: `${acct ? `${acct.name}：` : ''}${e.payload.error}（请到设置里重新添加账号更新授权码）` })
+          }),
+        )
+        unlisten.push(
+          await listen<{ sent: number; failed: number }>('outbox-changed', (e) => {
+            const s = useStore.getState()
+            void s.refreshOutbox()
+            if (e.payload?.sent) {
+              s.showToast(`定时邮件已准点发出 ${e.payload.sent} 封`)
+              setTimeout(() => void useStore.getState().sync(), 2500)
+            } else if (e.payload?.failed) {
+              s.showToast(`有 ${e.payload.failed} 封定时邮件发送失败，已留在待发箱`)
+            }
+          }),
+        )
         unlisten.push(await listen<string | null>('open-mail', (e) => e.payload && useStore.getState().openMail(e.payload)))
         unlisten.push(await listen<string[]>('read-mail', (e) => useStore.getState().setFlags(e.payload, 'seen', true)))
         // 退出前把还在倒计时里的发送、删除做完；有失败就重新显示窗口，不能悄悄丢掉
@@ -228,6 +271,8 @@ export default function App() {
       <AddAccount />
       <SettingsDialog />
       <ContactDialog />
+      <OutboxDialog />
+      <CommandPalette />
       <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex flex-col items-center gap-2">
         {toastBox.mounted && (
           <div role="status" className={`toast max-w-xl rounded-lg bg-ink px-4 py-2.5 text-sm text-bg shadow-lg ${toastBox.closing ? 'closing' : ''}`}>

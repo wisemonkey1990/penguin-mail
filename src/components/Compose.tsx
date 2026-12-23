@@ -1,13 +1,14 @@
-import { Bold, Italic, Link2, List, Image as ImageIcon, Paperclip, Send, Underline, X } from 'lucide-react'
+import { Bold, CalendarClock, Clock, FileText, Italic, Link2, List, Image as ImageIcon, Paperclip, Send, Underline, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as api from '../api'
-import { escapeHtml, textToHtml } from '../compose'
+import { textToHtml } from '../compose'
 import { useContacts } from '../contacts'
 import { enqueue } from '../pending'
 import { usePresence } from '../presence'
 import { playScene } from '../scene'
-import { useSettings } from '../settings'
+import { useSettings, useSettingsTab } from '../settings'
 import { useStore } from '../store'
+import { renderTemplate, useTemplates, type MailTemplate } from '../templates'
 import type { ComposeInit } from '../types'
 
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
@@ -28,6 +29,34 @@ function readBase64(file: File): Promise<string> {
     r.onerror = () => reject(new Error(`读取 ${file.name} 失败`))
     r.readAsDataURL(file)
   })
+}
+
+/** 粘贴大截图（>600KB PNG）时自动用 canvas 压成高清晰 JPEG/WebP，防止单封邮件动辄十几 MB */
+async function compressPastedImage(file: File): Promise<string> {
+  if (file.size <= 600 * 1024 || file.type === 'image/gif') {
+    const b64 = await readBase64(file)
+    return `data:${file.type || 'image/png'};base64,${b64}`
+  }
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = reject
+      el.src = url
+    })
+    const scale = Math.min(1, 1920 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return `data:${file.type};base64,${await readBase64(file)}`
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    const compressed = canvas.toDataURL('image/jpeg', 0.86)
+    return compressed.length < file.size * 1.35 ? compressed : `data:${file.type};base64,${await readBase64(file)}`
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 const fmt = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
@@ -131,7 +160,10 @@ function dockPos() {
 }
 
 function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean }) {
-  const { accounts, mails, closeCompose, showToast } = useStore()
+  const accounts = useStore((s) => s.accounts)
+  const mails = useStore((s) => s.mails)
+  const closeCompose = useStore((s) => s.closeCompose)
+  const showToast = useStore((s) => s.showToast)
   const account = accounts.find((a) => a.id === init.accountId)
   const [to, setTo] = useState(() => parseList(init.to))
   const [cc, setCc] = useState(() => parseList(init.cc))
@@ -169,6 +201,10 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
   const [dirty, setDirty] = useState(0) // 每次编辑 +1，用来触发自动保存
   const [linkOpen, setLinkOpen] = useState(false)
   const [linkUrl, setLinkUrl] = useState('https://')
+  const [tplOpen, setTplOpen] = useState(false)
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [customTime, setCustomTime] = useState('')
+  const templates = useTemplates((s) => s.templates)
   // 窗口初始停靠在右下角，之后可以自由拖动、缩放
   const [{ size, pos }, setBox] = useState(() => ({ size: dockSize(), pos: dockPos() }))
   const setPos = (p: { x: number; y: number }) => setBox((b) => ({ ...b, pos: p }))
@@ -241,6 +277,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
     html: currentHtml(),
     attachments: atts.map((a) => ({ name: a.name, data: a.data })),
     in_reply_to: init.inReplyTo ?? null,
+    references: init.references ?? null,
     forward: init.forward ?? null,
     draft_id: init.draftId,
     from: cloud ? from : null,
@@ -248,9 +285,11 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
 
   const isEmpty = () => !to.length && !cc.length && !subject.trim() && !currentText().trim() && !atts.length
 
-  // 停止输入 3 秒后自动保存到服务器草稿箱
+  // 停止输入后自动保存到草稿箱：带 >2MB 大附件时延长至 10 秒防抖，避免频繁大包上传
   useEffect(() => {
     if (!dirty || !api.isTauri) return
+    const totalAttBytes = atts.reduce((n, a) => n + a.size, 0)
+    const waitMs = totalAttBytes > 2 * 1024 * 1024 ? 10_000 : 3000
     const t = setTimeout(async () => {
       if (isEmpty()) return
       try {
@@ -260,7 +299,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
       } catch (e) {
         setError(`草稿保存失败：${e}`)
       }
-    }, 3000)
+    }, waitMs)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dirty])
@@ -289,8 +328,26 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
   }
 
   const insertImage = async (file: File) => {
-    const b64 = await readBase64(file)
-    exec('insertImage', `data:${file.type};base64,${b64}`)
+    const dataUrl = await compressPastedImage(file)
+    exec('insertImage', dataUrl)
+  }
+
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const files = Array.from(e.clipboardData?.files ?? [])
+    if (!files.length) return
+    const images = files.filter((f) => f.type.startsWith('image/'))
+    const others = files.filter((f) => !f.type.startsWith('image/'))
+    if (images.length && !plain) {
+      e.preventDefault()
+      for (const img of images) void insertImage(img)
+    } else if (images.length && plain) {
+      e.preventDefault()
+      void addFiles(images)
+    }
+    if (others.length) {
+      e.preventDefault()
+      void addFiles(others)
+    }
   }
 
   const togglePlain = () => {
@@ -301,6 +358,79 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
       setPlainText(editor.current?.innerText ?? '')
     }
     setPlain(!plain)
+  }
+
+  const applyTemplate = (tpl: MailTemplate) => {
+    const vars = { me: account?.name || from.split('@')[0], to: to[0] ?? '' }
+    const text = renderTemplate(tpl.body, vars)
+    if (!subject.trim() && tpl.subject) {
+      setSubject(renderTemplate(tpl.subject, vars))
+    }
+    if (plain) {
+      setPlainText((cur) => (cur.trim() ? `${text}\n\n${cur}` : text))
+    } else if (editor.current) {
+      editor.current.focus()
+      const html = `${textToHtml(text)}<div><br></div>`
+      if (!document.execCommand('insertHTML', false, html)) {
+        editor.current.innerHTML = html + editor.current.innerHTML
+      }
+    }
+    setTplOpen(false)
+    mark()
+  }
+
+  const validateRecipients = (): boolean => {
+    const all = [...to, ...cc, ...bcc]
+    if (!all.length) {
+      setError('请填写收件人')
+      return false
+    }
+    const bad = all.find((a) => !EMAIL.test(a))
+    if (bad) {
+      setError(`收件人地址格式不正确：${bad}`)
+      return false
+    }
+    if (cloud && !to.length) {
+      setError('Cloud Mail 不支持只填抄送或密送，请填写收件人')
+      return false
+    }
+    if (cloud && atts.length > 10) {
+      setError('Cloud Mail 一封邮件最多带 10 个附件')
+      return false
+    }
+    setError('')
+    return true
+  }
+
+  const scheduleSendAt = async (ts: number) => {
+    if (!validateRecipients()) return
+    if (!api.isTauri) {
+      setScheduleOpen(false)
+      showToast('浏览器预览中无法定时发送')
+      return
+    }
+    if (ts <= Date.now() + 30_000) {
+      setError('定时发送时间请至少晚于当前时间 1 分钟')
+      return
+    }
+    setScheduleOpen(false)
+    await useStore.getState().saveToOutbox(init.draftId, init.accountId, buildOut(), '', ts)
+    closeCompose()
+  }
+
+  const schedulePresets = () => {
+    const now = new Date()
+    const in1h = new Date(now.getTime() + 60 * 60 * 1000)
+    const todayEvening = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() < 18 ? 18 : 21, 0, 0)
+    const tomorrowMorning = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)
+    const out: { label: string; sub: string; ts: number }[] = [
+      { label: '1 小时后', sub: in1h.toTimeString().slice(0, 5), ts: in1h.getTime() },
+    ]
+    if (todayEvening.getTime() > now.getTime() + 10 * 60_000) {
+      out.push({ label: `今天 ${todayEvening.getHours()}:00`, sub: `${todayEvening.getMonth() + 1}/${todayEvening.getDate()}`, ts: todayEvening.getTime() })
+    }
+    out.push({ label: '明早 09:00', sub: `${tomorrowMorning.getMonth() + 1}/${tomorrowMorning.getDate()}`, ts: tomorrowMorning.getTime() })
+    return out
   }
 
   const close = async () => {
@@ -316,12 +446,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
   }
 
   const send = () => {
-    const all = [...to, ...cc, ...bcc]
-    if (!all.length) return setError('请填写收件人')
-    const bad = all.find((a) => !EMAIL.test(a))
-    if (bad) return setError(`收件人地址格式不正确：${bad}`)
-    if (cloud && !to.length) return setError('Cloud Mail 不支持只填抄送或密送，请填写收件人')
-    if (cloud && atts.length > 10) return setError('Cloud Mail 一封邮件最多带 10 个附件')
+    if (!validateRecipients()) return
 
     const out = buildOut()
     // 撤销或发送失败时，用这份内容原样重新打开
@@ -483,13 +608,57 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               </select>
             </>
           )}
-          <label className={`${tool} ml-auto cursor-pointer`} title="添加附件">
-            <Paperclip size={16} />
-            <input type="file" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
-          </label>
-          <button onClick={togglePlain} className="rounded px-2 py-1 text-xs text-muted hover:bg-hover">
-            {plain ? '切换为富文本' : '切换为纯文本'}
-          </button>
+          <div className="relative ml-auto flex items-center gap-0.5">
+            <button
+              type="button"
+              onMouseDown={keep}
+              onClick={() => setTplOpen((v) => !v)}
+              title="插入常用写信模板"
+              className={`flex items-center gap-1 rounded px-2 py-1 text-xs ${tplOpen ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover hover:text-ink'}`}
+            >
+              <FileText size={14} /> 模板
+            </button>
+            {tplOpen && (
+              <div className="float-in absolute right-0 top-full z-20 mt-1 w-60 rounded-xl border border-line bg-panel py-1 shadow-xl">
+                {templates.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-muted">还没有模板</div>
+                ) : (
+                  templates.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onMouseDown={keep}
+                      onClick={() => applyTemplate(t)}
+                      className="block w-full px-3 py-1.5 text-left hover:bg-hover"
+                    >
+                      <div className="truncate text-xs font-medium">{t.name}</div>
+                      <div className="truncate text-[11px] text-muted">{t.body.replace(/\s+/g, ' ')}</div>
+                    </button>
+                  ))
+                )}
+                <div className="mt-1 border-t border-line pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTplOpen(false)
+                      useSettingsTab.setState({ tab: 'signature' })
+                      useStore.getState().setSettings(true)
+                    }}
+                    className="block w-full px-3 py-1.5 text-left text-xs text-accent hover:bg-hover"
+                  >
+                    管理写信模板…
+                  </button>
+                </div>
+              </div>
+            )}
+            <label className={`${tool} cursor-pointer`} title="添加附件">
+              <Paperclip size={16} />
+              <input type="file" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
+            </label>
+            <button onClick={togglePlain} className="rounded px-2 py-1 text-xs text-muted hover:bg-hover">
+              {plain ? '切换为富文本' : '切换为纯文本'}
+            </button>
+          </div>
         </div>
 
         {linkOpen && (
@@ -519,6 +688,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
         {plain ? (
           <textarea
             value={plainText}
+            onPaste={handlePaste}
             onChange={(e) => { setPlainText(e.target.value); mark() }}
             className="selectable flex-1 resize-none bg-transparent p-4 text-sm leading-7 outline-none"
           />
@@ -527,6 +697,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
             ref={editor}
             contentEditable
             suppressContentEditableWarning
+            onPaste={handlePaste}
             onInput={mark}
             className="selectable flex-1 overflow-y-auto p-4 text-sm leading-7 outline-none"
           />
@@ -536,24 +707,104 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
           <div className="flex flex-wrap gap-2 border-t border-line px-4 py-2">
             {atts.map((a, i) => (
               <span key={i} className="flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1 text-xs">
-                <Paperclip size={12} /> {escapeHtml(a.name)} <span className="text-muted">{fmt(a.size)}</span>
+                <Paperclip size={12} /> {a.name} <span className="text-muted">{fmt(a.size)}</span>
                 <button onClick={() => { setAtts(atts.filter((_, j) => j !== i)); mark() }}><X size={12} /></button>
               </span>
             ))}
           </div>
         )}
 
-        {error && <div className="mx-3 mb-2 rounded-lg bg-danger/10 p-2 text-xs text-danger">{error}</div>}
+        {error && (
+          <div className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-danger/10 p-2 text-xs text-danger">
+            <span className="min-w-0 flex-1">{error}</span>
+            {api.isTauri && to.length > 0 && (
+              <button
+                onClick={async () => {
+                  await useStore.getState().saveToOutbox(init.draftId, init.accountId, buildOut(), error)
+                  closeCompose()
+                }}
+                className="shrink-0 rounded-md bg-panel px-2.5 py-1 font-medium text-ink shadow-xs hover:bg-hover"
+              >
+                存入待发箱（联网自动发）
+              </button>
+            )}
+          </div>
+        )}
 
-        <div className="flex items-center gap-3 border-t border-line p-3">
-          <button
-            onClick={send}
-            title="发送（Ctrl+Enter）"
-            className="flex items-center gap-1.5 rounded-lg bg-primary px-5 py-2 font-medium text-on-primary"
-          >
-            <Send size={15} /> 发送
-          </button>
-          <span className="text-xs text-muted">{savedAt ? `草稿已自动保存 ${savedAt}` : '停止输入 3 秒后自动保存草稿'}{cloud && '（仅本机）'}</span>
+        <div className="relative flex items-center gap-2 border-t border-line p-3">
+          <div className="flex items-stretch">
+            <button
+              onClick={send}
+              title="发送（Ctrl+Enter）"
+              className="flex items-center gap-1.5 rounded-l-lg bg-primary px-4 py-2 font-medium text-on-primary"
+            >
+              <Send size={15} /> 发送
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!scheduleOpen && !customTime) {
+                  const def = new Date(Date.now() + 2 * 60 * 60 * 1000)
+                  const pad = (n: number) => String(n).padStart(2, '0')
+                  setCustomTime(`${def.getFullYear()}-${pad(def.getMonth() + 1)}-${pad(def.getDate())}T${pad(def.getHours())}:${pad(def.getMinutes())}`)
+                }
+                setScheduleOpen((v) => !v)
+              }}
+              title="定时发送"
+              aria-label="定时发送"
+              className="flex items-center rounded-r-lg border-l border-on-primary/20 bg-primary px-2.5 text-on-primary hover:brightness-110"
+            >
+              <Clock size={15} />
+            </button>
+          </div>
+
+          {scheduleOpen && (
+            <div className="float-in absolute bottom-full left-3 z-20 mb-2 w-72 rounded-xl border border-line bg-panel p-3 shadow-2xl">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
+                <CalendarClock size={14} className="text-accent" /> 定时发送
+                <button onClick={() => setScheduleOpen(false)} className="ml-auto rounded p-0.5 text-muted hover:bg-hover">
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="space-y-1">
+                {schedulePresets().map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => void scheduleSendAt(p.ts)}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-hover"
+                  >
+                    <span className="font-medium">{p.label}</span>
+                    <span className="tabular-nums text-muted">{p.sub}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 border-t border-line pt-2">
+                <label className="mb-1 block text-[11px] text-muted">自定义时间</label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="datetime-local"
+                    value={customTime}
+                    onChange={(e) => setCustomTime(e.target.value)}
+                    className="selectable min-w-0 flex-1 rounded-lg border border-line bg-transparent px-2 py-1 text-xs outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ts = new Date(customTime).getTime()
+                      if (Number.isNaN(ts)) return setError('请选择有效的定时发送时间')
+                      void scheduleSendAt(ts)
+                    }}
+                    className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-on-primary"
+                  >
+                    排程
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <span className="ml-1 truncate text-xs text-muted">{savedAt ? `草稿已自动保存 ${savedAt}` : '停止输入 3 秒后自动保存草稿'}{cloud && '（仅本机）'}</span>
         </div>
       </div>
     </div>

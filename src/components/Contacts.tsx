@@ -1,5 +1,6 @@
 import { ArrowLeft, Building2, Check, EyeOff, Mail as MailIcon, Pencil, Phone, Plus, RotateCcw, Search, StickyNote, Trash2, UserPlus, X } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import * as api from '../api'
 import { buildCompose } from '../compose'
 import { findContact, toDraft, useContacts, type Contact, type Draft } from '../contacts'
 import { collect, type Candidate } from '../extract'
@@ -16,7 +17,25 @@ const plain = 'flex h-9 items-center justify-center gap-1.5 whitespace-nowrap ro
 const useCandidates = () => {
   const mails = useStore((s) => s.mails)
   const accounts = useStore((s) => s.accounts)
-  return useMemo(() => collect(mails, new Set(accounts.map((a) => a.address.toLowerCase()))), [mails, accounts])
+  const [tails, setTails] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!api.isTauri) return
+    let alive = true
+    void api.contactBodyTails().then((res) => alive && setTails(res)).catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [mails.length])
+  return useMemo(() => {
+    const own = new Set(accounts.map((a) => a.address.toLowerCase()))
+    const withTails = api.isTauri
+      ? mails.map((m) => {
+          const tail = tails[m.id]
+          return tail ? { ...m, body: tail.split('\n') } : m
+        })
+      : mails
+    return collect(withTails, own)
+  }, [mails, accounts, tails])
 }
 
 function writeTo(email: string) {
@@ -363,26 +382,29 @@ export function Contacts({ listWidth, single }: { listWidth: number; single: boo
   )
 }
 
-/** 阅读邮件时点发件人旁的“加入通讯录” */
+function ContactDialogInner({ draft, closing, onClose }: { draft: Draft; closing: boolean; onClose: () => void }) {
+  const found = useCandidates()
+  const source = found.find((c) => c.email === draft.emails[0])
+  return (
+    <div className={`fade fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm sm:p-6 ${closing ? 'closing' : ''}`}>
+      <div role="dialog" aria-modal="true" aria-label="加入通讯录" className="pop @container max-h-full w-[480px] max-w-full overflow-y-auto rounded-2xl border border-line bg-panel p-6 shadow-2xl">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-xl font-bold">加入通讯录</h2>
+          <button onClick={onClose} aria-label="取消" className="rounded p-1 hover:bg-hover"><X size={18} /></button>
+        </div>
+        {source && <Evidence c={source} />}
+        <ContactForm key={draft.emails[0]} draft={draft} submit="加入通讯录" onCancel={onClose} onDone={(c) => { useStore.getState().showToast(`已将 ${c.name} 加入通讯录`); onClose() }} />
+      </div>
+    </div>
+  )
+}
+
+/** 阅读邮件时点发件人旁的“加入通讯录”（未打开时不触发候选扫描） */
 export function ContactDialog() {
   const dialog = useContacts((s) => s.dialog)
   const box = usePresence(!!dialog)
   const [last, setLast] = useState(dialog)
   if (dialog && dialog !== last) setLast(dialog)
-  const found = useCandidates()
   if (!box.mounted || !last) return null
-  const close = () => useContacts.setState({ dialog: null })
-  const source = found.find((c) => c.email === last.emails[0])
-  return (
-    <div className={`fade fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm sm:p-6 ${box.closing ? 'closing' : ''}`}>
-      <div role="dialog" aria-modal="true" aria-label="加入通讯录" className="pop @container max-h-full w-[480px] max-w-full overflow-y-auto rounded-2xl border border-line bg-panel p-6 shadow-2xl">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-xl font-bold">加入通讯录</h2>
-          <button onClick={close} aria-label="取消" className="rounded p-1 hover:bg-hover"><X size={18} /></button>
-        </div>
-        {source && <Evidence c={source} />}
-        <ContactForm key={last.emails[0]} draft={last} submit="加入通讯录" onCancel={close} onDone={(c) => { useStore.getState().showToast(`已将 ${c.name} 加入通讯录`); close() }} />
-      </div>
-    </div>
-  )
+  return <ContactDialogInner draft={last} closing={box.closing} onClose={() => useContacts.setState({ dialog: null })} />
 }

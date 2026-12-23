@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import * as api from './api'
 import { useSettings, useSettingsTab } from './settings'
-import { useStore } from './store'
+import { hydrateMail, useStore } from './store'
 import type { Mail } from './types'
 
 export const LANGS: Record<string, string> = { zh: '简体中文', 'zh-Hant': '繁体中文', en: '英文', ja: '日文', ko: '韩文' }
@@ -240,9 +240,11 @@ export async function translateMail(mail: Mail): Promise<void> {
     return openTranslateSettings()
   }
 
-  let subject = mail.subject
-  const doc = mail.html ? new DOMParser().parseFromString(mail.html, 'text/html') : null
-  const body = [...mail.body]
+  await useStore.getState().ensureBodies([mail])
+  const full = hydrateMail(useStore.getState(), mail)
+  let subject = full.subject
+  const doc = full.html ? new DOMParser().parseFromString(full.html, 'text/html') : null
+  const body = [...full.body]
   const list: Segment[] = doc
     ? segmentsOf(doc, target)
     : body.flatMap((p, i) => (already(p, target) ? [] : [{ parts: [p], apply: ([t]: string[]) => void (body[i] = t) }]))

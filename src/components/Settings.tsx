@@ -1,9 +1,10 @@
-import { Bell, Info, Keyboard, Languages, PenLine, Shield, Palette, Users, X } from 'lucide-react'
+import { Bell, Filter, HardDrive, Info, Keyboard, Languages, Loader2, PenLine, Play, Plus, Shield, Palette, Trash2, Users, X } from 'lucide-react'
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import * as api from '../api'
 import { useSettings, useSettingsTab, type Density, type SettingsTab, type ThemeMode } from '../settings'
 import { usePresence } from '../presence'
 import { useStore } from '../store'
+import { useTemplates } from '../templates'
 import { themes } from '../themes'
 import { Avatar } from './Sidebar'
 import { TranslateSettings } from './Translate'
@@ -12,14 +13,16 @@ const tabs: { key: SettingsTab; label: string; icon: ComponentType<{ size?: numb
   { key: 'accounts', label: '账号', icon: Users },
   { key: 'appearance', label: '外观', icon: Palette },
   { key: 'notify', label: '通知与启动', icon: Bell },
-  { key: 'signature', label: '写信与签名', icon: PenLine },
-  { key: 'translate', label: '翻译', icon: Languages },
+  { key: 'signature', label: '写信与模板', icon: PenLine },
+  { key: 'rules', label: '收件规则', icon: Filter },
+  { key: 'translate', label: 'AI 与翻译', icon: Languages },
   { key: 'privacy', label: '隐私与安全', icon: Shield },
   { key: 'keys', label: '快捷键', icon: Keyboard },
   { key: 'about', label: '关于', icon: Info },
 ]
 
 const shortcuts: [string, string][] = [
+  ['Ctrl+K', '打开快捷命令面板'],
   ['C', '写新邮件'],
   ['R', '回复当前邮件'],
   ['Shift + R', '全部回复'],
@@ -114,8 +117,363 @@ function PalettePicker({ value, onChange }: { value: string; onChange: (id: stri
   )
 }
 
+function formatBytes(n: number) {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${n} B`
+}
+
+const FIELD_LABEL: Record<api.MatchField, string> = {
+  from: '发件人包含',
+  to: '收件人/抄送包含',
+  subject: '主题包含',
+  body: '正文包含',
+  has_attachment: '带有附件',
+}
+
+function RulesSection() {
+  const showToast = useStore((s) => s.showToast)
+  const reloadCachedInbox = useStore((s) => s.reloadCachedInbox)
+  const [rules, setRules] = useState<api.MailRule[]>([])
+  const [loading, setLoading] = useState(true)
+  const [applying, setApplying] = useState(false)
+  const [name, setName] = useState('')
+  const [field, setField] = useState<api.MatchField>('from')
+  const [value, setValue] = useState('')
+  const [markRead, setMarkRead] = useState(false)
+  const [star, setStar] = useState(false)
+  const [mute, setMute] = useState(true)
+  const [moveTo, setMoveTo] = useState<'' | 'junk' | 'trash'>('')
+
+  useEffect(() => {
+    let alive = true
+    void api
+      .loadRules()
+      .then((list) => alive && setRules(list))
+      .catch(() => {})
+      .finally(() => alive && setLoading(false))
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const persist = async (next: api.MailRule[]) => {
+    setRules(next)
+    try {
+      await api.saveRules(next)
+    } catch (e) {
+      showToast(`保存规则失败：${e}`)
+    }
+  }
+
+  const addRule = async () => {
+    if (field !== 'has_attachment' && !value.trim()) {
+      showToast('请填写匹配关键词')
+      return
+    }
+    if (!markRead && !star && !mute && !moveTo) {
+      showToast('请至少选择一个执行动作')
+      return
+    }
+    const rule: api.MailRule = {
+      id: `rule-${Date.now()}`,
+      name: name.trim() || `${FIELD_LABEL[field]}${field === 'has_attachment' ? '' : `「${value.trim()}」`}`,
+      enabled: true,
+      account_id: null,
+      match_all: true,
+      conditions: [{ field, value: field === 'has_attachment' ? 'true' : value.trim() }],
+      actions: { mark_read: markRead, star, mute, move_to: moveTo || null },
+    }
+    await persist([...rules, rule])
+    setName('')
+    setValue('')
+    showToast('收件规则已保存')
+  }
+
+  const runNow = async () => {
+    if (!api.isTauri) return showToast('浏览器预览中无法执行本地规则')
+    setApplying(true)
+    try {
+      const res = await api.applyRulesNow(null)
+      await reloadCachedInbox()
+      showToast(res.matched > 0 ? `命中 ${res.matched} 封邮件，已自动整理 ${res.affected} 项` : '当前收件箱没有命中规则的邮件')
+    } catch (e) {
+      showToast(`执行规则失败：${e}`)
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  const describeActions = (a: api.RuleActions) => {
+    const parts: string[] = []
+    if (a.star) parts.push('自动标星')
+    if (a.mark_read) parts.push('标为已读')
+    if (a.mute) parts.push('静音通知')
+    if (a.move_to === 'junk') parts.push('移至垃圾邮件')
+    if (a.move_to === 'trash') parts.push('移至已删除')
+    return parts.join(' · ') || '无动作'
+  }
+
+  return (
+    <>
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="flex-1 text-xl font-bold">收件规则</h2>
+        {rules.length > 0 && (
+          <button
+            onClick={() => void runNow()}
+            disabled={applying}
+            className="flex items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-xs font-medium hover:bg-accent-soft hover:text-accent disabled:opacity-40"
+          >
+            {applying ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+            立即整理收件箱
+          </button>
+        )}
+      </div>
+      <p className="mb-4 text-xs text-muted">
+        新邮件同步到收件箱时自动执行，命中静音的邮件不会弹出桌面通知；规则独立保存，清理缓存不丢失。
+      </p>
+
+      <div className="rounded-xl border border-line bg-bg/40 p-3.5">
+        <div className="mb-2.5 text-xs font-semibold">新建自动分拣规则</div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="规则名（可选）"
+            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+          />
+          <select
+            value={field}
+            onChange={(e) => setField(e.target.value as api.MatchField)}
+            className="rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+          >
+            {Object.entries(FIELD_LABEL).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          {field !== 'has_attachment' ? (
+            <input
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="关键字，如 github.com 或 发票"
+              className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+            />
+          ) : (
+            <div className="flex items-center px-2 text-xs text-muted">邮件包含任意附件即命中</div>
+          )}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={mute} onChange={(e) => setMute(e.target.checked)} className="accent-[var(--accent)]" /> 静音通知
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={markRead} onChange={(e) => setMarkRead(e.target.checked)} className="accent-[var(--accent)]" /> 标为已读
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={star} onChange={(e) => setStar(e.target.checked)} className="accent-[var(--accent)]" /> 自动标星
+          </label>
+          <select
+            value={moveTo}
+            onChange={(e) => setMoveTo(e.target.value as '' | 'junk' | 'trash')}
+            className="rounded-md border border-line bg-panel px-2 py-1 text-xs outline-none"
+          >
+            <option value="">保留在收件箱</option>
+            <option value="junk">移至垃圾邮件</option>
+            <option value="trash">移至已删除</option>
+          </select>
+          <button
+            onClick={() => void addRule()}
+            className="ml-auto flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary"
+          >
+            <Plus size={13} /> 添加规则
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {loading ? (
+          <div className="py-6 text-center text-xs text-muted">正在加载规则…</div>
+        ) : rules.length === 0 ? (
+          <div className="py-8 text-center text-xs text-muted">还没有规则，例如可把“账单/发票”自动标星，或把“noreply”自动静音</div>
+        ) : (
+          rules.map((r) => (
+            <div key={r.id} className="flex items-center gap-3 rounded-xl border border-line px-3.5 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className={`truncate text-sm font-medium ${r.enabled ? '' : 'text-muted line-through'}`}>{r.name}</div>
+                <div className="mt-0.5 truncate text-xs text-muted">
+                  条件：{r.conditions.map((c) => `${FIELD_LABEL[c.field]}${c.field === 'has_attachment' ? '' : `「${c.value}」`}`).join(' 且 ')} · 动作：
+                  {describeActions(r.actions)}
+                </div>
+              </div>
+              <Switch
+                on={r.enabled}
+                onChange={(enabled) => void persist(rules.map((x) => (x.id === r.id ? { ...x, enabled } : x)))}
+              />
+              <button
+                onClick={() => void persist(rules.filter((x) => x.id !== r.id))}
+                title="删除规则"
+                className="rounded-lg p-1.5 text-muted hover:bg-danger/10 hover:text-danger"
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </>
+  )
+}
+
+function TemplatesSection() {
+  const templates = useTemplates((s) => s.templates)
+  const save = useTemplates((s) => s.save)
+  const remove = useTemplates((s) => s.remove)
+  const resetDefaults = useTemplates((s) => s.resetDefaults)
+  const showToast = useStore((s) => s.showToast)
+  const [name, setName] = useState('')
+  const [subject, setSubject] = useState('')
+  const [body, setBody] = useState('')
+
+  const add = () => {
+    if (!name.trim() || !body.trim()) return showToast('请填写模板名称和正文内容')
+    save({ id: `tpl-${Date.now()}`, name: name.trim(), subject: subject.trim() || undefined, body: body.trim() })
+    setName('')
+    setSubject('')
+    setBody('')
+    showToast('写信模板已保存')
+  }
+
+  return (
+    <div className="mt-6 border-t border-line pt-5">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="font-medium">写信快捷模板</div>
+          <p className="mt-0.5 text-xs text-muted">
+            写信窗工具栏点“模板”一键插入，支持变量 <code>{'{{date}}'}</code> <code>{'{{time}}'}</code> <code>{'{{me}}'}</code> <code>{'{{to}}'}</code>。
+          </p>
+        </div>
+        <button onClick={resetDefaults} className="rounded-lg px-2.5 py-1 text-xs text-muted hover:bg-hover hover:text-ink">
+          恢复默认
+        </button>
+      </div>
+      <div className="mt-3 space-y-2">
+        {templates.map((t) => (
+          <div key={t.id} className="flex items-start gap-2 rounded-xl border border-line px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold">{t.name}</div>
+              <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-xs text-muted">{t.body}</div>
+            </div>
+            <button onClick={() => remove(t.id)} title="删除模板" className="rounded p-1 text-muted hover:bg-danger/10 hover:text-danger">
+              <Trash2 size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 space-y-2 rounded-xl border border-line bg-bg/40 p-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="模板名称，如：周报提交"
+            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+          />
+          <input
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            placeholder="默认主题（可选），如：周报 {{date}}"
+            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+          />
+        </div>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          placeholder="模板正文…"
+          className="selectable h-20 w-full resize-none rounded-lg border border-line bg-panel p-2.5 text-xs outline-none focus:border-accent"
+        />
+        <button onClick={add} className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary">
+          <Plus size={13} /> 添加模板
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function StorageSection() {
+  const showToast = useStore((s) => s.showToast)
+  const [stats, setStats] = useState<api.StorageStats | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!api.isTauri) return
+    let alive = true
+    void api.storageStats().then((s) => alive && setStats(s)).catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  if (!api.isTauri) return null
+  const savedPct =
+    stats && stats.html_raw_bytes > 0
+      ? Math.max(0, Math.round((1 - stats.html_stored_bytes / stats.html_raw_bytes) * 100))
+      : 0
+
+  const compact = async () => {
+    setBusy(true)
+    try {
+      const next = await api.vacuumCache()
+      setStats(next)
+      showToast(`缓存整理完成，当前占用 ${formatBytes(next.db_bytes)}`)
+    } catch (e) {
+      showToast(`整理缓存失败：${e}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-5 rounded-xl border border-line p-4">
+      <div className="flex items-center gap-2 font-medium">
+        <HardDrive size={16} className="text-accent" /> 本地缓存与压缩引擎
+      </div>
+      {stats ? (
+        <div className="mt-2.5 space-y-1 text-xs leading-5 text-muted">
+          <div>
+            数据库占用：<span className="font-medium text-ink">{formatBytes(stats.db_bytes)}</span> · 已缓存{' '}
+            <span className="font-medium text-ink">{stats.mail_count}</span> 封邮件
+            {stats.outbox_count > 0 && ` · 待发箱 ${stats.outbox_count} 封`}
+          </div>
+          {stats.html_raw_bytes > 0 && (
+            <div>
+              HTML 正文透明压缩：{formatBytes(stats.html_raw_bytes)} →{' '}
+              <span className="font-medium text-accent">{formatBytes(stats.html_stored_bytes)}</span>（节省 {savedPct}% 磁盘空间）
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-2 text-xs text-muted">正在读取缓存统计…</div>
+      )}
+      <button
+        onClick={() => void compact()}
+        disabled={busy}
+        className="mt-3 flex items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-xs font-medium hover:bg-accent-soft hover:text-accent disabled:opacity-50"
+      >
+        {busy && <Loader2 size={13} className="animate-spin" />}
+        {busy ? '正在整理并压缩…' : '整理并压缩缓存（VACUUM）'}
+      </button>
+    </div>
+  )
+}
+
 export function SettingsDialog() {
-  const { settingsOpen, setSettings, accounts, removeAccount, setAddAccount, showToast } = useStore()
+  const settingsOpen = useStore((s) => s.settingsOpen)
+  const setSettings = useStore((s) => s.setSettings)
+  const accounts = useStore((s) => s.accounts)
+  const removeAccount = useStore((s) => s.removeAccount)
+  const setAddAccount = useStore((s) => s.setAddAccount)
+  const showToast = useStore((s) => s.showToast)
   const st = useSettings()
   const tab = useSettingsTab((s) => s.tab)
   const setTab = (tab: SettingsTab) => useSettingsTab.setState({ tab })
@@ -267,12 +625,22 @@ export function SettingsDialog() {
                 defaultValue={st.signatures[sigId] ?? ''}
                 onChange={(e) => st.setSignature(sigId, e.target.value)}
                 placeholder="例如：张三 | 产品经理"
-                className="selectable h-40 w-full resize-none rounded-lg border border-line bg-transparent p-3 outline-none focus:border-accent"
+                className="selectable h-32 w-full resize-none rounded-lg border border-line bg-transparent p-3 outline-none focus:border-accent"
               />
+              <TemplatesSection />
             </>
           )}
 
-          {tab === 'translate' && <TranslateSettings />}
+          {tab === 'rules' && <RulesSection />}
+
+          {tab === 'translate' && (
+            <>
+              <div className="mb-3 rounded-xl border border-accent/20 bg-accent-soft/40 px-3.5 py-2.5 text-xs leading-5 text-ink/85">
+                此处配置的 OpenAI 兼容模型与密钥会同时驱动：<b>邮件翻译</b>、<b>一键 AI 摘要（本地缓存）</b> 与 <b>AI 帮写回复</b>。
+              </div>
+              <TranslateSettings />
+            </>
+          )}
 
           {tab === 'privacy' && (
             <>
@@ -280,8 +648,9 @@ export function SettingsDialog() {
               <Row title="自动加载远程图片" desc="默认关闭：营销邮件常用远程图片追踪你是否打开了邮件">
                 <Switch on={st.loadRemoteImages} onChange={(loadRemoteImages) => st.set({ loadRemoteImages })} />
               </Row>
+              <StorageSection />
               <div className="mt-4 space-y-1.5 text-sm text-muted">
-                <p>· 邮件正文在沙箱中渲染，其中的脚本不会执行。</p>
+                <p>· 邮件正文在沙箱中渲染，其中的脚本不会执行，内嵌表单与跳转会被自动拦截。</p>
                 <p>· 只有点“翻译”时，那封邮件的主题和正文才会发给你设置的翻译服务。</p>
                 <p>· 邮箱授权码、密码和翻译密钥保存在 Windows 凭据管理器，不写入任何文件。</p>
                 <p>· 邮件缓存保存在本机应用数据目录，移除账号时一并清除。</p>

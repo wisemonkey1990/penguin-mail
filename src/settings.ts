@@ -120,6 +120,6 @@ export function initSettings() {
   if (isTauri) void setCloseToTray(s.closeToTray)
 }
 
-export type SettingsTab = 'accounts' | 'appearance' | 'notify' | 'signature' | 'translate' | 'privacy' | 'keys' | 'about'
+export type SettingsTab = 'accounts' | 'appearance' | 'notify' | 'signature' | 'rules' | 'translate' | 'privacy' | 'keys' | 'about'
 /** 设置窗口当前在哪一页，方便从别处直接打开某一页 */
 export const useSettingsTab = create<{ tab: SettingsTab }>(() => ({ tab: 'accounts' }))
