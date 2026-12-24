@@ -351,10 +351,10 @@ function UnsubscribeBtn({ mail }: { mail: Mail }) {
       onClick={() => void run()}
       disabled={busy}
       title={unsub.one_click ? '支持 RFC 8058 后台一键退订，无需打开网页' : '退订此发件人的订阅邮件'}
-      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-hover/70 px-2 py-0.5 text-[11px] font-medium text-muted hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent disabled:opacity-40"
     >
-      {busy ? <Loader2 size={12} className="animate-spin" /> : <Ban size={12} />}
-      退订
+      {busy ? <Loader2 size={11} className="animate-spin" /> : <Ban size={11} />}
+      {unsub.one_click ? '一键退订' : '退订'}
     </button>
   )
 }

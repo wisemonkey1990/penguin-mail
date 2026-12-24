@@ -107,14 +107,10 @@ pub fn parse_unsubscribe(unfolded: &str) -> UnsubscribeInfo {
     let Some(unsub) = find_header_values(unfolded, "List-Unsubscribe").into_iter().next() else {
         return info;
     };
-    let mut rest = unsub.as_str();
-    while let Some(s) = rest.find('<') {
-        rest = &rest[s + 1..];
-        let Some(e) = rest.find('>') else { break };
-        let uri = rest[..e].trim();
-        rest = &rest[e + 1..];
-        if uri.len() > 2000 {
-            continue;
+    let mut accept_uri = |uri: &str| {
+        let uri = uri.trim();
+        if uri.is_empty() || uri.len() > 2000 {
+            return;
         }
         let low = uri.to_ascii_lowercase();
         if low.starts_with("https://") {
@@ -128,6 +124,21 @@ pub fn parse_unsubscribe(unfolded: &str) -> UnsubscribeInfo {
         } else if low.starts_with("mailto:") && info.mailto.is_none() {
             info.mailto = Some(uri.to_string());
         }
+    };
+    let mut rest = unsub.as_str();
+    let mut found_bracket = false;
+    while let Some(s) = rest.find('<') {
+        rest = &rest[s + 1..];
+        let Some(e) = rest.find('>') else { break };
+        found_bracket = true;
+        accept_uri(&rest[..e]);
+        rest = &rest[e + 1..];
+    }
+    // 兼容少数未加尖括号的发信方（直接写 List-Unsubscribe: https://...）
+    if !found_bracket {
+        for tok in unsub.split(|c: char| c == ',' || c.is_whitespace()) {
+            accept_uri(tok.trim_matches(['<', '>', '"', '\'']));
+        }
     }
     if let Some(post) = find_header_values(unfolded, "List-Unsubscribe-Post").into_iter().next() {
         if post.to_ascii_lowercase().contains("list-unsubscribe=one-click")
@@ -137,6 +148,116 @@ pub fn parse_unsubscribe(unfolded: &str) -> UnsubscribeInfo {
         }
     }
     info
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut i = max_bytes;
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    &s[..i]
+}
+
+fn strip_tags_compact(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 当邮件没有标准 `List-Unsubscribe` 邮件头时，从 HTML 正文页脚兜底识别明确的“退订 / Unsubscribe”链接
+pub fn extract_html_unsubscribe(html: &str) -> Option<String> {
+    let slice = truncate_utf8(html, 512 * 1024);
+    let low = slice.to_ascii_lowercase();
+    let mut pos = 0usize;
+    let mut candidate: Option<String> = None;
+
+    const TEXT_KEYS: &[&str] = &[
+        "退订",
+        "取消订阅",
+        "不再接收",
+        "停止接收",
+        "取消关注",
+        "unsubscribe",
+        "opt out",
+        "opt-out",
+        "manage preferences",
+        "email preferences",
+        "subscription preferences",
+    ];
+    const URL_HINTS: &[&str] = &["unsubscribe", "optout", "opt-out", "unsub", "cancel_sub", "tuiding"];
+    const SOFT_TEXT: &[&str] = &["退", "订阅", "unsub", "opt", "preference", "setting", "manage", "这里", "此", "点", "here", "click"];
+
+    while pos < low.len() {
+        let Some(rel) = low[pos..].find("<a") else { break };
+        let start = pos + rel;
+        let next_b = low.as_bytes().get(start + 2).copied().unwrap_or(b'>');
+        if !matches!(next_b, b' ' | b'\t' | b'\r' | b'\n' | b'>') {
+            pos = start + 2;
+            continue;
+        }
+        let Some(gt_rel) = low[start..].find('>') else { break };
+        let tag_end = start + gt_rel;
+        let tag = &slice[start..tag_end];
+        let tag_low = &low[start..tag_end];
+        pos = tag_end + 1;
+
+        let Some(href_rel) = tag_low.find("href=") else { continue };
+        let after_eq = tag[href_rel + 5..].trim_start();
+        let raw_href = if let Some(rest) = after_eq.strip_prefix('"') {
+            rest.split_once('"').map(|(h, _)| h).unwrap_or(rest)
+        } else if let Some(rest) = after_eq.strip_prefix('\'') {
+            rest.split_once('\'').map(|(h, _)| h).unwrap_or(rest)
+        } else {
+            after_eq.split_once(char::is_whitespace).map(|(h, _)| h).unwrap_or(after_eq)
+        };
+        let decoded = raw_href.trim().replace("&amp;", "&");
+        if decoded.is_empty() || decoded.len() > 2000 {
+            continue;
+        }
+        let norm = if decoded.starts_with("//") { format!("https:{decoded}") } else { decoded };
+        let Ok(url) = tauri::Url::parse(&norm) else { continue };
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+
+        let Some(close_rel) = low[pos..].find("</a>") else { break };
+        let inner = &slice[pos..pos + close_rel];
+        let text = strip_tags_compact(inner);
+        let text_low = text.to_ascii_lowercase();
+        let text_chars = text.chars().count();
+
+        let exact_text = text_chars > 0 && text_chars <= 48 && TEXT_KEYS.iter().any(|k| text_low.contains(k));
+        let url_low = url.as_str().to_ascii_lowercase();
+        let url_hint = URL_HINTS.iter().any(|k| url_low.contains(k))
+            && text_chars <= 48
+            && (text_chars == 0 || SOFT_TEXT.iter().any(|k| text_low.contains(k)));
+
+        if exact_text || url_hint {
+            candidate = Some(url.to_string());
+        }
+    }
+    candidate
+}
+
+/// 合并邮件头退订信息与 HTML 页脚退订链接（高危钓鱼邮件禁用 HTML 兜底，避免把钓鱼链接包装成退订入口）
+pub fn merge_unsubscribe(mut header: UnsubscribeInfo, html: Option<&str>, allow_html_fallback: bool) -> Option<UnsubscribeInfo> {
+    if header.http.is_none() && allow_html_fallback {
+        if let Some(url) = html.and_then(extract_html_unsubscribe) {
+            header.http = Some(url);
+        }
+    }
+    if header.is_empty() { None } else { Some(header) }
 }
 
 fn extract_auth_value(lower_vals: &str, key: &str) -> Option<String> {
@@ -268,7 +389,7 @@ fn scan_html_links(html: &str) -> (bool, bool, bool, bool) {
     let mut has_punycode = false;
     let mut has_mismatch = false;
 
-    let slice = &html[..html.len().min(256 * 1024)];
+    let slice = truncate_utf8(html, 256 * 1024);
     let low = slice.to_ascii_lowercase();
     let mut pos = 0;
     let mut checked = 0usize;
@@ -507,5 +628,24 @@ mod tests {
         assert!(validate_one_click_url("https://127.0.0.1/unsub").is_err());
         assert!(validate_one_click_url("https://192.168.1.1/unsub").is_err());
         assert!(validate_one_click_url("https://localhost/unsub").is_err());
+    }
+
+    #[test]
+    fn parses_bare_header_and_html_footer_unsubscribe_fallback() {
+        let bare = unfold_headers(b"List-Unsubscribe: https://news.example.com/unsub?id=1\r\n\r\nhi");
+        let u = parse_unsubscribe(&bare);
+        assert_eq!(u.http.as_deref(), Some("https://news.example.com/unsub?id=1"));
+        assert!(!u.one_click);
+
+        let html = r#"
+            <div><a href="https://blog.example.com/post/1">阅读全文</a></div>
+            <footer>不想再收到？<a href="https://blog.example.com/unsub?uid=42&amp;tok=abc"><span>退订此类邮件</span></a></footer>
+        "#;
+        let merged = merge_unsubscribe(UnsubscribeInfo::default(), Some(html), true).unwrap();
+        assert_eq!(merged.http.as_deref(), Some("https://blog.example.com/unsub?uid=42&tok=abc"));
+        assert!(!merged.one_click);
+
+        // 高危钓鱼邮件禁用 HTML 页脚退订兜底
+        assert!(merge_unsubscribe(UnsubscribeInfo::default(), Some(html), false).is_none());
     }
 }

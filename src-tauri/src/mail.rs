@@ -804,8 +804,6 @@ fn parse_message_with_date(
         .collect();
 
     let unfolded = crate::security::unfold_headers(raw);
-    let unsub = crate::security::parse_unsubscribe(&unfolded);
-    let unsubscribe = if unsub.is_empty() { None } else { Some(unsub) };
     let security = if folder != "sent" && folder != "drafts" {
         let att_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
         let sec = crate::security::analyze_mail(&unfolded, &from_name, &from_address, html.as_deref(), &att_names);
@@ -817,6 +815,12 @@ fn parse_message_with_date(
     } else {
         None
     };
+    let allow_html_unsub = folder != "sent" && folder != "drafts" && security.as_ref().is_none_or(|s| s.verdict != "dangerous");
+    let unsubscribe = crate::security::merge_unsubscribe(
+        crate::security::parse_unsubscribe(&unfolded),
+        html.as_deref(),
+        allow_html_unsub,
+    );
 
     Some(MailItem {
         account: String::new(),
@@ -1112,11 +1116,17 @@ fn fetch_large_mail<T: Read + Write>(
         let unfolded = crate::security::unfold_headers(header);
         let att_names: Vec<String> = item.attachments.iter().map(|a| a.name.clone()).collect();
         let sec = crate::security::analyze_mail(&unfolded, &item.from_name, &item.from_address, item.html.as_deref(), &att_names);
+        let allow_html_unsub = sec.verdict != "dangerous";
         item.security = if sec.verdict != "safe" || sec.spf.is_some() || sec.dkim.is_some() || sec.dmarc.is_some() {
             Some(sec)
         } else {
             None
         };
+        item.unsubscribe = crate::security::merge_unsubscribe(
+            crate::security::parse_unsubscribe(&unfolded),
+            item.html.as_deref(),
+            allow_html_unsub,
+        );
     }
     Ok(Some(item))
 }
@@ -1532,6 +1542,38 @@ pub fn search_server(
             *selected = None;
         }
         res
+    })
+}
+
+/// 批量仅拉取指定 UID 列表的原始邮件头（BODY.PEEK[HEADER]），用于老缓存无损升级后极速回填认证与退订头
+pub fn fetch_headers_only(
+    cfg: &AccountConfig,
+    password: &str,
+    kind: &str,
+    uids: &[u32],
+) -> Result<HashMap<u32, Vec<u8>>, String> {
+    if uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    with_session(cfg, password, |s, _caps, selected| {
+        let folder_name = resolve_folder_cached(&cfg.id, s, kind)?;
+        if selected.as_deref() != Some(folder_name.as_str()) {
+            s.select(&folder_name).map_err(|e| format!("打开文件夹失败：{e}"))?;
+            *selected = Some(folder_name);
+        }
+        let mut out = HashMap::with_capacity(uids.len());
+        for chunk in uids.chunks(30) {
+            let set = uid_set(chunk);
+            let fetches = s
+                .uid_fetch(&set, "(UID BODY.PEEK[HEADER])")
+                .map_err(|e| format!("读取邮件头失败：{e}"))?;
+            for f in fetches.iter() {
+                if let (Some(uid), Some(hdr)) = (f.uid, f.header()) {
+                    out.insert(uid, hdr.to_vec());
+                }
+            }
+        }
+        Ok(out)
     })
 }
 

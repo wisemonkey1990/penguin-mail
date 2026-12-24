@@ -313,6 +313,12 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
     } else {
         None
     };
+    let allow_html_unsub = folder != "sent" && folder != "drafts" && security.as_ref().is_none_or(|s| s.verdict != "dangerous");
+    let unsubscribe = crate::security::merge_unsubscribe(
+        crate::security::UnsubscribeInfo::default(),
+        html.as_deref(),
+        allow_html_unsub,
+    );
     Some(MailItem {
         account: String::new(),
         uid: id_of(v)?,
@@ -335,7 +341,7 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
         starred,
         attachments,
         security,
-        unsubscribe: None,
+        unsubscribe,
     })
 }
 

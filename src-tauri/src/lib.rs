@@ -411,6 +411,7 @@ async fn fetch_folder(app: AppHandle, account_id: String, folder: String, more: 
         more,
     };
     let known = meta.known;
+    let (cfg_bf, pw_bf, kind_bf) = (cfg.clone(), pw.clone(), folder.clone());
     let sync = run(move || {
         if !cloud {
             return mail::sync_folder(&cfg, &pw, &kind, limit, &hint, &known);
@@ -422,30 +423,79 @@ async fn fetch_folder(app: AppHandle, account_id: String, folder: String, more: 
     })
     .await?;
     let store = app.state::<Store>();
-    let Some(mut sync) = sync else {
-        let _ = store.touch_checked(&account_id, &folder);
-        return Ok(FolderView { items: None, has_more: store.has_more(&account_id, &folder), muted_uids: vec![] });
-    };
-    if cloud && folder == "inbox" {
-        store.apply_kept_unread(&account_id, &mut sync)?;
-    }
-    let mut changed = store.apply_sync(&account_id, &folder, &sync)?;
-    // 对增量拉到的收件箱新邮件自动运行本地分拣规则，并自动消解已收到回复的跟进提醒
+    let mut changed = false;
     let mut muted_uids = vec![];
-    if folder == "inbox" && !sync.fresh.is_empty() {
-        if let Ok(resolved) = store.auto_resolve_replied_follow_ups(&account_id, &sync.fresh) {
-            if resolved > 0 {
-                let _ = app.emit("followups-changed", serde_json::json!({ "resolved": resolved }));
+    if let Some(mut sync) = sync {
+        if cloud && folder == "inbox" {
+            store.apply_kept_unread(&account_id, &mut sync)?;
+        }
+        changed = store.apply_sync(&account_id, &folder, &sync)?;
+        // 对增量拉到的收件箱新邮件自动运行本地分拣规则，并自动消解已收到回复的跟进提醒
+        if folder == "inbox" && !sync.fresh.is_empty() {
+            if let Ok(resolved) = store.auto_resolve_replied_follow_ups(&account_id, &sync.fresh) {
+                if resolved > 0 {
+                    let _ = app.emit("followups-changed", serde_json::json!({ "resolved": resolved }));
+                }
+            }
+        }
+        if folder == "inbox" && had_local && more == 0 && !sync.fresh.is_empty() {
+            let (_, affected, muted) = execute_rules(&app, &account_id, &sync.fresh).await;
+            if affected > 0 {
+                changed = true;
+            }
+            muted_uids = muted;
+        }
+    } else {
+        let _ = store.touch_checked(&account_id, &folder);
+    }
+
+    // 针对从旧版本升级保留的既有缓存邮件，自动按批极速回填邮件头（SPF/DKIM/DMARC 与退订入口），每封仅执行一次
+    if folder != "sent" && folder != "drafts" {
+        if let Ok(pending) = store.pending_header_backfill(&account_id, &folder, if cloud { 200 } else { 100 }) {
+            if !pending.is_empty() {
+                let headers = if cloud {
+                    Ok(HashMap::new())
+                } else {
+                    let uids: Vec<u32> = pending.iter().map(|r| r.uid).collect();
+                    run(move || mail::fetch_headers_only(&cfg_bf, &pw_bf, &kind_bf, &uids)).await
+                };
+                if let Ok(hdr_map) = headers {
+                    let mut updates = Vec::with_capacity(pending.len());
+                    for row in &pending {
+                        let unfolded = hdr_map
+                            .get(&row.uid)
+                            .map(|b| security::unfold_headers(b))
+                            .unwrap_or_default();
+                        let sec = security::analyze_mail(
+                            &unfolded,
+                            &row.from_name,
+                            &row.from_address,
+                            row.html.as_deref(),
+                            &row.attachment_names,
+                        );
+                        let allow_html_unsub = sec.verdict != "dangerous";
+                        let security = if sec.verdict != "safe" || sec.spf.is_some() || sec.dkim.is_some() || sec.dmarc.is_some() {
+                            Some(sec)
+                        } else {
+                            None
+                        };
+                        let unsub = security::merge_unsubscribe(
+                            security::parse_unsubscribe(&unfolded),
+                            row.html.as_deref(),
+                            allow_html_unsub,
+                        );
+                        updates.push((row.uid, security, unsub));
+                    }
+                    if let Ok(n) = store.apply_header_backfill(&account_id, &folder, &updates) {
+                        if n > 0 {
+                            changed = true;
+                        }
+                    }
+                }
             }
         }
     }
-    if folder == "inbox" && had_local && more == 0 && !sync.fresh.is_empty() {
-        let (_, affected, muted) = execute_rules(&app, &account_id, &sync.fresh).await;
-        if affected > 0 {
-            changed = true;
-        }
-        muted_uids = muted;
-    }
+
     Ok(FolderView {
         items: if changed { Some(store.load_folder(&account_id, &folder)?) } else { None },
         has_more: store.has_more(&account_id, &folder),

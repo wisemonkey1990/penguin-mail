@@ -12,8 +12,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// 5：mails_v2 增加离线安全检测与退订头；新增自定义彩色标签（labels / mail_labels）与跟进提醒（follow_ups）
-const CACHE_VERSION: i32 = 5;
+/// 6：新增 meta_ver 标记，支持从旧版无损升级后按需自动回填既有缓存邮件的退订与安全头
+const CACHE_VERSION: i32 = 6;
 /// HTML 超过此字节数才启用 zlib 压缩，避免极短内容反向膨胀
 const COMPRESS_MIN_BYTES: usize = 256;
 
@@ -68,6 +68,16 @@ pub struct FollowUpEntry {
     /// "open" | "due" | "replied" | "done"
     pub status: String,
     pub updated_at: i64,
+}
+
+/// 等待自动回填邮件头（安全检测 + 退订入口）的本地旧缓存条目
+#[derive(Clone, Debug)]
+pub struct BackfillRow {
+    pub uid: u32,
+    pub from_name: String,
+    pub from_address: String,
+    pub html: Option<String>,
+    pub attachment_names: Vec<String>,
 }
 
 /// 缓存空间体检统计
@@ -356,6 +366,7 @@ impl Store {
                 attachments_json TEXT NOT NULL DEFAULT '[]',
                 security_json TEXT NOT NULL DEFAULT '',
                 unsub_json TEXT NOT NULL DEFAULT '',
+                meta_ver INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(account, folder, uid)
              );
              CREATE INDEX IF NOT EXISTS idx_mails_v2_folder ON mails_v2(account, folder, date_ts DESC, uid DESC);
@@ -436,9 +447,10 @@ impl Store {
         )
         .map_err(err)?;
 
-        // 兼容从 v2/v3/v4 升级过来的旧库：补齐新增列
+        // 兼容从 v2/v3/v4/v5 升级过来的旧库：补齐新增列
         ensure_column(&conn, "mails_v2", "security_json", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column(&conn, "mails_v2", "unsub_json", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "mails_v2", "meta_ver", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "mail_bodies", "html_z", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "mail_bodies", "html_raw_len", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "folders", "uidnext", "INTEGER NOT NULL DEFAULT 0")?;
@@ -485,6 +497,9 @@ impl Store {
                         .map_err(err)?;
                 }
             }
+            // 已经带有退订元数据的行直接标记为最新，其余旧缓存行保留 meta_ver=0 以便后台自动回填邮件头与页脚退订链接
+            tx.execute("UPDATE mails_v2 SET meta_ver = 1 WHERE meta_ver = 0 AND unsub_json != ''", [])
+                .map_err(err)?;
             tx.execute_batch(&format!("PRAGMA user_version={CACHE_VERSION};")).map_err(err)?;
             tx.commit().map_err(err)?;
         }
@@ -556,8 +571,8 @@ impl Store {
                 account, folder, uid, message_id, references_json,
                 from_name, from_address, to_addr, cc_addr, delivered_to,
                 subject, preview, date, date_ts, unread, starred, has_att, attachments_json,
-                security_json, unsub_json
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                security_json, unsub_json, meta_ver
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,1)",
         )
         .map_err(err)?
         .execute(params![
@@ -1637,6 +1652,67 @@ impl Store {
         Ok(())
     }
 
+    /// 取出尚未回填安全/退订元数据的旧缓存邮件（按时间倒序优先回填最新邮件）
+    pub fn pending_header_backfill(&self, account: &str, folder: &str, limit: usize) -> Result<Vec<BackfillRow>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.uid, m.from_name, m.from_address, m.attachments_json, b.html, b.html_z
+                 FROM mails_v2 m
+                 LEFT JOIN mail_bodies b ON b.mail_id = m.id
+                 WHERE m.account=?1 AND m.folder=?2 AND m.meta_ver=0
+                 ORDER BY m.date_ts DESC, m.uid DESC
+                 LIMIT ?3",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![account, folder, limit as i64], |r| {
+                let atts_json: String = r.get(3)?;
+                let atts: Vec<AttachmentItem> = serde_json::from_str(&atts_json).unwrap_or_default();
+                let html_val: SqlValue = r.get(4)?;
+                let html_z: i32 = r.get::<_, Option<i32>>(5)?.unwrap_or(0);
+                Ok(BackfillRow {
+                    uid: r.get(0)?,
+                    from_name: r.get(1)?,
+                    from_address: r.get(2)?,
+                    html: decode_html(html_val, html_z),
+                    attachment_names: atts.into_iter().map(|a| a.name).collect(),
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(err)
+    }
+
+    /// 写回回填后的安全检测与退订头，并置 meta_ver=1（每封邮件仅回填一次）
+    pub fn apply_header_backfill(
+        &self,
+        account: &str,
+        folder: &str,
+        updates: &[(u32, Option<MailSecurity>, Option<UnsubscribeInfo>)],
+    ) -> Result<usize, String> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(err)?;
+        let mut changed = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE mails_v2 SET security_json=?1, unsub_json=?2, meta_ver=1 WHERE account=?3 AND folder=?4 AND uid=?5")
+                .map_err(err)?;
+            for (uid, sec, unsub) in updates {
+                let sec_json = sec.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()).unwrap_or_default();
+                let unsub_json = unsub.as_ref().map(|u| serde_json::to_string(u).unwrap_or_default()).unwrap_or_default();
+                if !sec_json.is_empty() || !unsub_json.is_empty() {
+                    changed += 1;
+                }
+                stmt.execute(params![sec_json, unsub_json, account, folder, uid]).map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(changed)
+    }
+
     pub fn delete_account(&self, account: &str) -> Result<(), String> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().map_err(err)?;
@@ -2053,6 +2129,35 @@ mod tests {
         );
         assert!(ipc_ratio > 15.0);
         assert!(compress_ratio > 5.0, "expected >5x HTML compression, got {compress_ratio:.1}x");
+        drop(s);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn header_backfill_populates_legacy_rows_once() {
+        let (s, path) = open();
+        let mut m = item(10, "Substack 周刊", "本周精选", false);
+        m.html = Some(r#"<footer><a href="https://substack.com/unsub/1">Unsubscribe</a></footer>"#.into());
+        s.apply_sync("u@qq.com", "inbox", &full(1, &[m])).unwrap();
+        // 模拟从 0.4.1 升级：旧行 meta_ver = 0
+        s.conn.lock().unwrap().execute("UPDATE mails_v2 SET meta_ver = 0 WHERE uid = 10", []).unwrap();
+
+        let pending = s.pending_header_backfill("u@qq.com", "inbox", 50).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].uid, 10);
+        assert!(pending[0].html.as_deref().unwrap().contains("Unsubscribe"));
+
+        let unsub = UnsubscribeInfo {
+            http: Some("https://substack.com/unsub/1".into()),
+            mailto: None,
+            one_click: true,
+        };
+        let n = s.apply_header_backfill("u@qq.com", "inbox", &[(10, None, Some(unsub.clone()))]).unwrap();
+        assert_eq!(n, 1);
+        assert!(s.pending_header_backfill("u@qq.com", "inbox", 50).unwrap().is_empty());
+
+        let loaded = s.load_folder("u@qq.com", "inbox").unwrap();
+        assert_eq!(loaded[0].unsubscribe, Some(unsub));
         drop(s);
         let _ = std::fs::remove_file(path);
     }
