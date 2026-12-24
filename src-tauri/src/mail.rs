@@ -95,6 +95,12 @@ pub struct MailItem {
     pub unread: bool,
     pub starred: bool,
     pub attachments: Vec<AttachmentItem>,
+    /// 离线安全检测结果（SPF/DKIM/DMARC 与钓鱼风险）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<crate::security::MailSecurity>,
+    /// RFC 2369 / RFC 8058 退订信息
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubscribe: Option<crate::security::UnsubscribeInfo>,
 }
 
 /// 列表摘要（不含 body / html，IPC 传输和前端内存占用降低 50~200 倍）
@@ -119,6 +125,12 @@ pub struct MailSummary {
     pub unread: bool,
     pub starred: bool,
     pub attachments: Vec<AttachmentItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<crate::security::MailSecurity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubscribe: Option<crate::security::UnsubscribeInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// 邮件正文（点击阅读时从本地 SQLite 按主键毫秒级加载）
@@ -774,7 +786,7 @@ fn parse_message_with_date(
         .map(|d| d.to_rfc3339())
         .or_else(|| fallback_date.map(str::to_string))
         .unwrap_or_default();
-    let attachments = msg
+    let attachments: Vec<AttachmentItem> = msg
         .attachments()
         .filter(|a| {
             // 已经内嵌显示在 HTML 正文里的 cid 图片不再列为普通附件
@@ -790,6 +802,21 @@ fn parse_message_with_date(
             encoding: None,
         })
         .collect();
+
+    let unfolded = crate::security::unfold_headers(raw);
+    let unsub = crate::security::parse_unsubscribe(&unfolded);
+    let unsubscribe = if unsub.is_empty() { None } else { Some(unsub) };
+    let security = if folder != "sent" && folder != "drafts" {
+        let att_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
+        let sec = crate::security::analyze_mail(&unfolded, &from_name, &from_address, html.as_deref(), &att_names);
+        if sec.verdict != "safe" || sec.spf.is_some() || sec.dkim.is_some() || sec.dmarc.is_some() {
+            Some(sec)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     Some(MailItem {
         account: String::new(),
@@ -810,6 +837,8 @@ fn parse_message_with_date(
         unread: !flags.iter().any(|x| matches!(x, imap::types::Flag::Seen)),
         starred: flags.iter().any(|x| matches!(x, imap::types::Flag::Flagged)),
         attachments,
+        security,
+        unsubscribe,
     })
 }
 
@@ -1078,6 +1107,17 @@ fn fetch_large_mail<T: Read + Write>(
         None => return Ok(None),
     };
     item.attachments = plan.attachments;
+    // 大邮件合成体里附件名之前为空，用真实附件列表重算一次安全结论（同时保留原始 header 里的认证与退订头）
+    if kind != "sent" && kind != "drafts" {
+        let unfolded = crate::security::unfold_headers(header);
+        let att_names: Vec<String> = item.attachments.iter().map(|a| a.name.clone()).collect();
+        let sec = crate::security::analyze_mail(&unfolded, &item.from_name, &item.from_address, item.html.as_deref(), &att_names);
+        item.security = if sec.verdict != "safe" || sec.spf.is_some() || sec.dkim.is_some() || sec.dmarc.is_some() {
+            Some(sec)
+        } else {
+            None
+        };
+    }
     Ok(Some(item))
 }
 

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { isTauri, quitAck, quitApp, showWindow, toggleFullscreen } from './api'
+import { isTauri, mailId, notifyMail, quitAck, quitApp, showWindow, toggleFullscreen, type FollowUpEntry } from './api'
 import { showUnread } from './badge'
 import { AddAccount } from './components/AddAccount'
 import { CommandPalette } from './components/CommandPalette'
 import { Compose } from './components/Compose'
 import { ContactDialog, Contacts } from './components/Contacts'
+import { FollowUpDialog } from './components/FollowUpDialog'
 import { MailList } from './components/MailList'
 import { Morph } from './components/Morph'
 import { OutboxDialog } from './components/OutboxDialog'
@@ -29,6 +30,7 @@ function useShortcuts() {
       if (e.key === 'Escape') {
         if (s.paletteOpen) s.setPaletteOpen(false)
         else if (s.outboxOpen) s.setOutboxOpen(false)
+        else if (s.followUpsOpen) s.setFollowUpsOpen(false)
         else if (useDrawer.getState().open) useDrawer.setState({ open: false })
         else if (useContacts.getState().dialog) useContacts.setState({ dialog: null })
         else if (s.settingsOpen) s.setSettings(false)
@@ -198,6 +200,29 @@ export default function App() {
             }
           }),
         )
+        unlisten.push(
+          await listen<FollowUpEntry[]>('followups-due', (e) => {
+            const s = useStore.getState()
+            void s.refreshFollowUps()
+            const items = e.payload ?? []
+            if (!items.length) return
+            s.showToast(`有 ${items.length} 封邮件的跟进提醒已到期`)
+            if (useSettings.getState().notify) {
+              void notifyMail(
+                items.map((f) => ({
+                  id: mailId(f.account_id, f.folder, f.uid),
+                  account: '跟进提醒',
+                  from: f.peer || '待跟进邮件',
+                  color: '#d9363e',
+                  subject: `⏰ ${f.subject || '（无主题）'}`,
+                  preview: '设定的跟进提醒时间已到，点击直达这封邮件',
+                })),
+                useSettings.getState().notifySound,
+              ).catch(() => {})
+            }
+          }),
+        )
+        unlisten.push(await listen('followups-changed', () => void useStore.getState().refreshFollowUps()))
         unlisten.push(await listen<string | null>('open-mail', (e) => e.payload && useStore.getState().openMail(e.payload)))
         unlisten.push(await listen<string[]>('read-mail', (e) => useStore.getState().setFlags(e.payload, 'seen', true)))
         // 退出前把还在倒计时里的发送、删除做完；有失败就重新显示窗口，不能悄悄丢掉
@@ -272,6 +297,7 @@ export default function App() {
       <SettingsDialog />
       <ContactDialog />
       <OutboxDialog />
+      <FollowUpDialog />
       <CommandPalette />
       <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex flex-col items-center gap-2">
         {toastBox.mounted && (

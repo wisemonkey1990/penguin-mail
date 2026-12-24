@@ -1,4 +1,5 @@
 import {
+  AlarmClock,
   Clock,
   FileText,
   Filter,
@@ -93,6 +94,13 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
         keywords: 'outbox schedule 定时 待发箱 队列',
         icon: Clock,
         run: () => s.setOutboxOpen(true),
+      },
+      {
+        id: 'followups',
+        label: '打开待跟进与等回复提醒',
+        keywords: 'followup reminder waiting 跟进 提醒 等回复',
+        icon: AlarmClock,
+        run: () => s.setFollowUpsOpen(true),
       },
       {
         id: 'rules',

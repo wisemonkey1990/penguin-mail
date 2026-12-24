@@ -36,6 +36,11 @@ interface State {
   serverSearching: boolean
   outbox: api.OutboxEntry[]
   outboxOpen: boolean
+  labels: api.LabelItem[]
+  activeLabelId: string | null
+  followUps: api.FollowUpEntry[]
+  followUpsOpen: boolean
+  unsubscribedIds: Record<string, true>
   selectedId: string | null
   /** 专注阅读：隐藏邮件列表，只看当前邮件 */
   focused: boolean
@@ -69,6 +74,17 @@ interface State {
   flushOutboxQueue: () => Promise<void>
   reloadCachedInbox: () => Promise<void>
   setOutboxOpen: (open: boolean) => void
+  refreshLabels: () => Promise<void>
+  saveLabel: (name: string, color: string, id?: string) => Promise<api.LabelItem | null>
+  deleteLabel: (id: string) => Promise<void>
+  toggleMailLabel: (mail: Mail, labelId: string) => Promise<void>
+  setActiveLabel: (id: string | null) => void
+  refreshFollowUps: () => Promise<void>
+  setFollowUp: (mail: Mail, dueAt: number) => Promise<void>
+  updateFollowUpStatus: (accountId: string, messageId: string, status: api.FollowUpEntry['status']) => Promise<void>
+  removeFollowUp: (accountId: string, messageId: string) => Promise<void>
+  setFollowUpsOpen: (open: boolean) => void
+  markUnsubscribed: (mailId: string) => void
   addAccount: (config: api.AccountConfig, password: string) => Promise<void>
   removeAccount: (id: string) => Promise<void>
   setAccount: (id: string) => void
@@ -335,6 +351,16 @@ export const useStore = create<State>((set, get) => ({
   serverSearching: false,
   outbox: [],
   outboxOpen: false,
+  labels: api.isTauri
+    ? []
+    : [
+        { id: 'lbl-work', name: '项目', color: '#1e6fff' },
+        { id: 'lbl-finance', name: '账单', color: '#ea580c' },
+      ],
+  activeLabelId: null,
+  followUps: [],
+  followUpsOpen: false,
+  unsubscribedIds: {},
   selectedId: null,
   focused: false,
   fresh: new Set(),
@@ -359,10 +385,12 @@ export const useStore = create<State>((set, get) => ({
     if (!api.isTauri) return
     const list = (await api.listAccounts()).map(toAccount)
     set({ accounts: list, accountId: list[0]?.id ?? '', addAccountOpen: list.length === 0 })
-    // 先用本地缓存秒开（仅摘要，零大正文 IPC），同时载入待发箱，再联网同步
+    // 先用本地缓存秒开（仅摘要，零大正文 IPC），同时载入待发箱、标签与跟进提醒，再联网同步
     await Promise.all([
       ...list.map(async (a) => applyView(a.id, 'inbox', await api.cachedFolder(a.id, 'inbox'))),
       get().refreshOutbox().catch(() => {}),
+      get().refreshLabels().catch(() => {}),
+      get().refreshFollowUps().catch(() => {}),
     ])
     await Promise.all(list.map(async (a) => applyView(a.id, 'sent', await api.cachedFolder(a.id, 'sent')))).catch(() => {})
     if (list.length) await get().sync()
@@ -496,6 +524,102 @@ export const useStore = create<State>((set, get) => ({
 
   setOutboxOpen: (outboxOpen) => set({ outboxOpen }),
 
+  refreshLabels: async () => {
+    if (!api.isTauri) return
+    set({ labels: await api.listLabels() })
+  },
+
+  saveLabel: async (name, color, id) => {
+    const trimmed = name.trim()
+    if (!trimmed) return null
+    const labelId = id ?? `lbl-${Date.now().toString(36)}`
+    try {
+      const item = await api.upsertLabel(labelId, trimmed, color)
+      set((s) => ({
+        labels: s.labels.some((l) => l.id === item.id)
+          ? s.labels.map((l) => (l.id === item.id ? item : l))
+          : [...s.labels, item],
+      }))
+      return item
+    } catch (e) {
+      get().showToast(`保存标签失败：${e}`)
+      return null
+    }
+  },
+
+  deleteLabel: async (id) => {
+    try {
+      await api.deleteLabel(id)
+      const strip = (m: Mail) => (m.labels?.includes(id) ? { ...m, labels: m.labels.filter((x) => x !== id) } : m)
+      set((s) => ({
+        labels: s.labels.filter((l) => l.id !== id),
+        activeLabelId: s.activeLabelId === id ? null : s.activeLabelId,
+        mails: s.mails.map(strip),
+        searchResults: s.searchResults?.map(strip) ?? null,
+      }))
+    } catch (e) {
+      get().showToast(`删除标签失败：${e}`)
+    }
+  },
+
+  toggleMailLabel: async (mail, labelId) => {
+    const cur = mail.labels ?? []
+    const on = !cur.includes(labelId)
+    const nextLabels = on ? [...cur, labelId] : cur.filter((x) => x !== labelId)
+    const apply = (m: Mail) => (m.id === mail.id ? { ...m, labels: nextLabels } : m)
+    set((s) => ({ mails: s.mails.map(apply), searchResults: s.searchResults?.map(apply) ?? null }))
+    try {
+      await api.setMailLabel(mail.accountId, mail.folder, mail.uid, labelId, on)
+    } catch (e) {
+      // 回滚
+      const revert = (m: Mail) => (m.id === mail.id ? { ...m, labels: cur } : m)
+      set((s) => ({ mails: s.mails.map(revert), searchResults: s.searchResults?.map(revert) ?? null }))
+      get().showToast(`更新标签失败：${e}`)
+    }
+  },
+
+  setActiveLabel: (activeLabelId) => {
+    useContacts.setState({ open: false })
+    set({ activeLabelId, selectedId: null, focused: false, searchResults: null, query: '', checked: new Set() })
+  },
+
+  refreshFollowUps: async () => {
+    if (!api.isTauri) return
+    set({ followUps: await api.listFollowUps() })
+  },
+
+  setFollowUp: async (mail, dueAt) => {
+    const key = mail.messageId || `uid:${mail.folder}:${mail.uid}`
+    const peer = mail.folder === 'sent' ? mail.to || mail.fromName : mail.fromName || mail.fromAddress
+    const entry = await api.setFollowUp(mail.accountId, key, mail.folder, mail.uid, mail.subject, peer, dueAt)
+    set((s) => ({
+      followUps: [
+        entry,
+        ...s.followUps.filter((f) => !(f.account_id === entry.account_id && f.message_id === entry.message_id)),
+      ],
+    }))
+    const d = new Date(dueAt)
+    get().showToast(`已设跟进提醒：${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}`)
+  },
+
+  updateFollowUpStatus: async (accountId, messageId, status) => {
+    await api.updateFollowUpStatus(accountId, messageId, status)
+    set((s) => ({
+      followUps: s.followUps.map((f) => (f.account_id === accountId && f.message_id === messageId ? { ...f, status } : f)),
+    }))
+  },
+
+  removeFollowUp: async (accountId, messageId) => {
+    await api.removeFollowUp(accountId, messageId)
+    set((s) => ({
+      followUps: s.followUps.filter((f) => !(f.account_id === accountId && f.message_id === messageId)),
+    }))
+  },
+
+  setFollowUpsOpen: (followUpsOpen) => set({ followUpsOpen }),
+
+  markUnsubscribed: (mailId) => set((s) => ({ unsubscribedIds: { ...s.unsubscribedIds, [mailId]: true } })),
+
   loadMore: async () => {
     const s = get()
     if (!api.isTauri || s.loadingMore) return
@@ -578,13 +702,13 @@ export const useStore = create<State>((set, get) => ({
 
   setAccount: (accountId) => {
     useContacts.setState({ open: false })
-    set({ accountId, selectedId: null, focused: false, searchResults: null, checked: new Set() })
+    set({ accountId, activeLabelId: null, selectedId: null, focused: false, searchResults: null, checked: new Set() })
     if (['junk', 'trash'].includes(get().folder) && !selectHasTrash(get())) set({ folder: 'inbox' })
     void loadFolderThenSync()
   },
   setFolder: (folder) => {
     useContacts.setState({ open: false })
-    set({ folder, selectedId: null, focused: false, searchResults: null, checked: new Set() })
+    set({ folder, activeLabelId: null, selectedId: null, focused: false, searchResults: null, checked: new Set() })
     void loadFolderThenSync()
   },
   setFilter: (filter) => set({ filter, checked: new Set() }),
@@ -773,8 +897,8 @@ async function notifyNew(added: Mail[]) {
   }
 }
 
-/** 收件箱按会话合并显示；搜索和其他文件夹逐封列出 */
-const grouping = (s: State) => s.folder === 'inbox' && !s.query.trim() && useSettings.getState().threads
+/** 收件箱按会话合并显示；标签视图、搜索和其他文件夹逐封列出 */
+const grouping = (s: State) => !s.activeLabelId && s.folder === 'inbox' && !s.query.trim() && useSettings.getState().threads
 
 /** 列表里这一行包含的邮件（只算当前文件夹的，新的在前） */
 export function rowMails(s: State, id: string): Mail[] {
@@ -827,7 +951,11 @@ export function selectVisible(s: State): Mail[] {
   const list = sorted(
     s.mails.filter((m) => {
       if (s.accountId !== ALL_ACCOUNTS && m.accountId !== s.accountId) return false
-      if (s.folder === 'starred' ? !m.starred : m.folder !== s.folder) return false
+      if (s.activeLabelId) {
+        if (!m.labels?.includes(s.activeLabelId)) return false
+      } else if (s.folder === 'starred' ? !m.starred : m.folder !== s.folder) {
+        return false
+      }
       if (!open.has(m.id) && s.filter === 'unread' && !m.unread) return false
       if (!open.has(m.id) && s.filter === 'read' && m.unread) return false
       if (s.onlyAttachments && m.attachments.length === 0) return false

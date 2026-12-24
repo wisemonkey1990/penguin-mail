@@ -290,13 +290,36 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
     let body = Some(text(v, "text")).filter(|t| !t.trim().is_empty()).map(str::to_string).unwrap_or_else(|| clean_html_to_text(content));
     let from_address = text(v, "sendEmail").to_string();
     let (unread, starred) = flags(v, folder);
+    let from_name = Some(text(v, "name")).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| from_address.clone());
+    let html = Some(content).filter(|c| !c.trim().is_empty()).map(|c| c.replace("{{domain}}", &format!("{base}/")));
+    let attachments: Vec<AttachmentItem> = v["attList"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        // 已经显示在正文里的内嵌图片不再列为附件
+        .filter(|a| text(a, "contentId").is_empty() || !content.contains(text(a, "key")))
+        .map(|a| AttachmentItem {
+            name: Some(text(a, "filename")).filter(|n| !n.is_empty()).unwrap_or("未命名附件").to_string(),
+            size: a["size"].as_u64().unwrap_or(0) as usize,
+            key: Some(text(a, "key").to_string()),
+            section: None,
+            encoding: None,
+        })
+        .collect();
+    let security = if folder != "sent" && folder != "drafts" {
+        let names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
+        let sec = crate::security::analyze_mail("", &from_name, &from_address, html.as_deref(), &names);
+        if sec.verdict != "safe" { Some(sec) } else { None }
+    } else {
+        None
+    };
     Some(MailItem {
         account: String::new(),
         uid: id_of(v)?,
         folder: folder.to_string(),
         message_id: bare_id(message_id),
         references,
-        from_name: Some(text(v, "name")).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| from_address.clone()),
+        from_name,
         from_address,
         to: addresses(text(v, "recipient")),
         cc: addresses(text(v, "cc")),
@@ -305,25 +328,14 @@ fn to_item(v: &Value, folder: &str, base: &str) -> Option<MailItem> {
         preview: body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect(),
         body,
         // 正文里的内嵌图片存成 {{domain}}attachments/xxx
-        html: Some(content).filter(|c| !c.trim().is_empty()).map(|c| c.replace("{{domain}}", &format!("{base}/"))),
+        html,
         // createTime 是不带时区标记的 UTC
         date: Some(text(v, "createTime")).filter(|t| !t.is_empty()).map(|t| format!("{}Z", t.replace(' ', "T"))).unwrap_or_default(),
         unread,
         starred,
-        attachments: v["attList"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            // 已经显示在正文里的内嵌图片不再列为附件
-            .filter(|a| text(a, "contentId").is_empty() || !content.contains(text(a, "key")))
-            .map(|a| AttachmentItem {
-                name: Some(text(a, "filename")).filter(|n| !n.is_empty()).unwrap_or("未命名附件").to_string(),
-                size: a["size"].as_u64().unwrap_or(0) as usize,
-                key: Some(text(a, "key").to_string()),
-                section: None,
-                encoding: None,
-            })
-            .collect(),
+        attachments,
+        security,
+        unsubscribe: None,
     })
 }
 

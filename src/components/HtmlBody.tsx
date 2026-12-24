@@ -14,7 +14,19 @@ const stripMetaRefresh = (raw: string) => raw.replace(/<meta\b[^>]*http-equiv\s*
  * - CSP 默认只允许内嵌/data 图片，远程图片（含追踪像素）被拦截，用户点击后才加载
  * - 内部 ResizeObserver + 图片 load 监听：加载远程图片或折叠内容展开后自动撑开高度，不再截断
  */
-export function HtmlBody({ html, mailId, own = '' }: { html: string; mailId: string; /** 自己邮件服务器上存放内嵌图片的地址，直接显示不算远程图片 */ own?: string }) {
+export function HtmlBody({
+  html,
+  mailId,
+  own = '',
+  risky = false,
+}: {
+  html: string
+  mailId: string
+  /** 自己邮件服务器上存放内嵌图片的地址，直接显示不算远程图片 */
+  own?: string
+  /** 邮件命中钓鱼或安全风险时，点击任意外链前强制确认真实域名 */
+  risky?: boolean
+}) {
   // 只记录“用户对哪一封邮件点过加载图片”，切换邮件后自然恢复为拦截
   const [allowedFor, setAllowedFor] = useState<string | null>(null)
   const [height, setHeight] = useState(240)
@@ -108,7 +120,7 @@ export function HtmlBody({ html, mailId, own = '' }: { html: string; mailId: str
         if (href.length > 1) d.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: 'start' })
         return
       }
-      void openLink(href.startsWith('//') ? `https:${href}` : href, a.textContent ?? '')
+      void openLink(href.startsWith('//') ? `https:${href}` : href, a.textContent ?? '', risky)
     }
     d.addEventListener('click', click)
     // 中键点击

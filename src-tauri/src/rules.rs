@@ -166,6 +166,8 @@ mod tests {
                 section: None,
                 encoding: None,
             }],
+            security: None,
+            unsubscribe: None,
         }
     }
 

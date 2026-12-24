@@ -17,6 +17,21 @@ export interface Attachment {
   size: string
 }
 
+export interface MailSecurity {
+  verdict: 'safe' | 'suspicious' | 'dangerous'
+  score: number
+  spf?: string
+  dkim?: string
+  dmarc?: string
+  reasons?: string[]
+}
+
+export interface UnsubscribeInfo {
+  http?: string
+  mailto?: string
+  one_click: boolean
+}
+
 export interface Mail {
   /** 全局唯一：账号|文件夹|UID */
   id: string
@@ -45,6 +60,9 @@ export interface Mail {
   unread: boolean
   starred: boolean
   attachments: Attachment[]
+  security?: MailSecurity
+  unsubscribe?: UnsubscribeInfo
+  labels?: string[]
 }
 
 export interface ComposeInit {

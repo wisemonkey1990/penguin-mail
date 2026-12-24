@@ -1,6 +1,7 @@
 use crate::mail::{
     draft_message_id, parse_rfc3339_ms, AttachmentItem, FolderSync, MailBody, MailItem, MailSummary, OutMail,
 };
+use crate::security::{MailSecurity, UnsubscribeInfo};
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -11,8 +12,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// 4：outbox 支持 send_at 定时发送；新增 ai_summaries 持久化 AI 邮件摘要缓存
-const CACHE_VERSION: i32 = 4;
+/// 5：mails_v2 增加离线安全检测与退订头；新增自定义彩色标签（labels / mail_labels）与跟进提醒（follow_ups）
+const CACHE_VERSION: i32 = 5;
 /// HTML 超过此字节数才启用 zlib 压缩，避免极短内容反向膨胀
 const COMPRESS_MIN_BYTES: usize = 256;
 
@@ -43,6 +44,30 @@ pub struct OutboxEntry {
     pub attempts: u32,
     pub last_error: String,
     pub out: OutMail,
+}
+
+/// 自定义彩色标签
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LabelItem {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+/// 跟进提醒 / 等回复追踪条目
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FollowUpEntry {
+    pub account_id: String,
+    pub message_id: String,
+    pub folder: String,
+    pub uid: u32,
+    pub subject: String,
+    pub peer: String,
+    /// 到期提醒时间戳（Unix 毫秒）
+    pub due_at: i64,
+    /// "open" | "due" | "replied" | "done"
+    pub status: String,
+    pub updated_at: i64,
 }
 
 /// 缓存空间体检统计
@@ -109,6 +134,8 @@ fn decode_html(val: SqlValue, compressed: i32) -> Option<String> {
 fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MailSummary> {
     let refs_json: String = r.get(4)?;
     let atts_json: String = r.get(17)?;
+    let sec_json: String = r.get(18)?;
+    let unsub_json: String = r.get(19)?;
     Ok(MailSummary {
         account: r.get(0)?,
         folder: r.get(1)?,
@@ -127,19 +154,24 @@ fn row_to_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MailSummary> {
         unread: r.get::<_, i32>(14)? != 0,
         starred: r.get::<_, i32>(15)? != 0,
         attachments: serde_json::from_str(&atts_json).unwrap_or_default(),
+        security: if sec_json.is_empty() { None } else { serde_json::from_str::<MailSecurity>(&sec_json).ok() },
+        unsubscribe: if unsub_json.is_empty() { None } else { serde_json::from_str::<UnsubscribeInfo>(&unsub_json).ok() },
+        labels: vec![],
     })
 }
 
 const SUMMARY_COLS: &str = "m.account, m.folder, m.uid, m.message_id, m.references_json, \
     m.from_name, m.from_address, m.to_addr, m.cc_addr, m.delivered_to, \
-    m.subject, m.preview, m.date, m.date_ts, m.unread, m.starred, m.has_att, m.attachments_json";
+    m.subject, m.preview, m.date, m.date_ts, m.unread, m.starred, m.has_att, m.attachments_json, \
+    m.security_json, m.unsub_json";
 
-/// 解析搜索框里的操作符（from: / to: / subject: / is:unread / is:read / is:starred / has:attachment / folder:）与自由词
+/// 解析搜索框里的操作符（from: / to: / subject: / label: / is:unread / is:read / is:starred / has:attachment / folder:）与自由词
 #[derive(Default, Debug)]
 struct SearchSpec {
     from: Vec<String>,
     to: Vec<String>,
     subject: Vec<String>,
+    labels: Vec<String>,
     folder: Option<String>,
     unread: Option<bool>,
     starred: Option<bool>,
@@ -183,6 +215,10 @@ fn parse_search(query: &str, has_attachment: bool) -> SearchSpec {
                     }
                     "subject" | "主题" => {
                         spec.subject.push(val.to_string());
+                        continue;
+                    }
+                    "label" | "tag" | "标签" => {
+                        spec.labels.push(val.to_string());
                         continue;
                     }
                     "folder" | "in" => {
@@ -239,6 +275,7 @@ impl SearchSpec {
         self.from.is_empty()
             && self.to.is_empty()
             && self.subject.is_empty()
+            && self.labels.is_empty()
             && self.folder.is_none()
             && self.unread.is_none()
             && self.starred.is_none()
@@ -317,6 +354,8 @@ impl Store {
                 starred INTEGER NOT NULL DEFAULT 0,
                 has_att INTEGER NOT NULL DEFAULT 0,
                 attachments_json TEXT NOT NULL DEFAULT '[]',
+                security_json TEXT NOT NULL DEFAULT '',
+                unsub_json TEXT NOT NULL DEFAULT '',
                 UNIQUE(account, folder, uid)
              );
              CREATE INDEX IF NOT EXISTS idx_mails_v2_folder ON mails_v2(account, folder, date_ts DESC, uid DESC);
@@ -368,11 +407,38 @@ impl Store {
                 summary TEXT NOT NULL,
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(account, folder, uid)
+             );
+             CREATE TABLE IF NOT EXISTS labels(
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                color TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS mail_labels(
+                account TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                uid INTEGER NOT NULL,
+                label_id TEXT NOT NULL,
+                PRIMARY KEY(account, folder, uid, label_id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_mail_labels_label ON mail_labels(label_id);
+             CREATE TABLE IF NOT EXISTS follow_ups(
+                account TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                folder TEXT NOT NULL,
+                uid INTEGER NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                peer TEXT NOT NULL DEFAULT '',
+                due_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(account, message_id)
              );",
         )
         .map_err(err)?;
 
-        // 兼容从 v2/v3 升级过来的旧库：补齐新增列
+        // 兼容从 v2/v3/v4 升级过来的旧库：补齐新增列
+        ensure_column(&conn, "mails_v2", "security_json", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "mails_v2", "unsub_json", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column(&conn, "mail_bodies", "html_z", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "mail_bodies", "html_raw_len", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column(&conn, "folders", "uidnext", "INTEGER NOT NULL DEFAULT 0")?;
@@ -471,6 +537,10 @@ impl Store {
             .map_err(err)?
             .execute(params![account, folder, uid])
             .map_err(err)?;
+        tx.prepare_cached("DELETE FROM mail_labels WHERE account=?1 AND folder=?2 AND uid=?3")
+            .map_err(err)?
+            .execute(params![account, folder, uid])
+            .map_err(err)?;
         Ok(())
     }
 
@@ -478,13 +548,16 @@ impl Store {
         Self::remove_tx(tx, account, folder, m.uid)?;
         let refs_json = serde_json::to_string(&m.references).map_err(|e| e.to_string())?;
         let atts_json = serde_json::to_string(&m.attachments).map_err(|e| e.to_string())?;
+        let sec_json = m.security.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()).unwrap_or_default();
+        let unsub_json = m.unsubscribe.as_ref().map(|u| serde_json::to_string(u).unwrap_or_default()).unwrap_or_default();
         let date_ts = parse_rfc3339_ms(&m.date);
         tx.prepare_cached(
             "INSERT INTO mails_v2(
                 account, folder, uid, message_id, references_json,
                 from_name, from_address, to_addr, cc_addr, delivered_to,
-                subject, preview, date, date_ts, unread, starred, has_att, attachments_json
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                subject, preview, date, date_ts, unread, starred, has_att, attachments_json,
+                security_json, unsub_json
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         )
         .map_err(err)?
         .execute(params![
@@ -506,6 +579,8 @@ impl Store {
             m.starred as i32,
             !m.attachments.is_empty() as i32,
             atts_json,
+            sec_json,
+            unsub_json,
         ])
         .map_err(err)?;
         let id = tx.last_insert_rowid();
@@ -698,9 +773,38 @@ impl Store {
                 unread: m.unread,
                 starred: m.starred,
                 attachments: m.attachments.clone(),
+                security: m.security.clone(),
+                unsubscribe: m.unsubscribe.clone(),
+                labels: vec![],
             });
         }
         Ok(out)
+    }
+
+    /// 一次性为一组摘要回填标签列表（单条查询，避免 N+1）
+    fn attach_labels(conn: &Connection, list: &mut [MailSummary]) -> Result<(), String> {
+        if list.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = conn
+            .prepare_cached("SELECT account, folder, uid, label_id FROM mail_labels")
+            .map_err(err)?;
+        let mut map: HashMap<(String, String, u32), Vec<String>> = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, u32>(2)?, r.get::<_, String>(3)?)))
+            .map_err(err)?;
+        for row in rows.flatten() {
+            map.entry((row.0, row.1, row.2)).or_default().push(row.3);
+        }
+        if map.is_empty() {
+            return Ok(());
+        }
+        for m in list.iter_mut() {
+            if let Some(ls) = map.get(&(m.account.clone(), m.folder.clone(), m.uid)) {
+                m.labels = ls.clone();
+            }
+        }
+        Ok(())
     }
 
     /// 读取文件夹列表摘要（不含 body / html，IPC 传输体积降低 50~200 倍）
@@ -709,7 +813,9 @@ impl Store {
         let sql = format!("SELECT {SUMMARY_COLS} FROM mails_v2 m WHERE m.account=?1 AND m.folder=?2 ORDER BY m.date_ts DESC, m.uid DESC");
         let mut stmt = conn.prepare_cached(&sql).map_err(err)?;
         let rows = stmt.query_map(params![account, folder], row_to_summary).map_err(err)?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        let mut list: Vec<MailSummary> = rows.filter_map(|r| r.ok()).collect();
+        Self::attach_labels(&conn, &mut list)?;
+        Ok(list)
     }
 
     /// 按主键秒级加载单封邮件正文与 HTML（自动透明解压 zlib）
@@ -852,6 +958,15 @@ impl Store {
             let p = binds.len();
             conds.push(format!("m.subject LIKE ?{p} ESCAPE '\\'"));
         }
+        for v in &spec.labels {
+            binds.push(SqlValue::Text(escape_like(v)));
+            let p1 = binds.len();
+            binds.push(SqlValue::Text(v.clone()));
+            let p2 = binds.len();
+            conds.push(format!(
+                "EXISTS(SELECT 1 FROM mail_labels ml JOIN labels l ON l.id=ml.label_id WHERE ml.account=m.account AND ml.folder=m.folder AND ml.uid=m.uid AND (l.name LIKE ?{p1} ESCAPE '\\' OR l.id=?{p2}))"
+            ));
+        }
         for v in &spec.short_terms {
             binds.push(SqlValue::Text(escape_like(v)));
             let p = binds.len();
@@ -870,7 +985,9 @@ impl Store {
         let rows = stmt
             .query_map(rusqlite::params_from_iter(binds.iter()), row_to_summary)
             .map_err(err)?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        let mut list: Vec<MailSummary> = rows.filter_map(|r| r.ok()).collect();
+        Self::attach_labels(&conn, &mut list)?;
+        Ok(list)
     }
 
     /// 本地同步已读/星标状态：单条整数 UPDATE，不再整行读写大 JSON
@@ -920,9 +1037,9 @@ impl Store {
             .map_err(err)?
             .query_row(params![account, folder, uid], |r| {
                 let s = row_to_summary(r)?;
-                let body: String = r.get::<_, Option<String>>(18)?.unwrap_or_default();
-                let raw: SqlValue = r.get(19)?;
-                let z: i32 = r.get::<_, Option<i32>>(20)?.unwrap_or(0);
+                let body: String = r.get::<_, Option<String>>(20)?.unwrap_or_default();
+                let raw: SqlValue = r.get(21)?;
+                let z: i32 = r.get::<_, Option<i32>>(22)?.unwrap_or(0);
                 Ok(MailItem {
                     account: s.account,
                     uid: s.uid,
@@ -942,6 +1059,8 @@ impl Store {
                     unread: s.unread,
                     starred: s.starred,
                     attachments: s.attachments,
+                    security: s.security,
+                    unsubscribe: s.unsubscribe,
                 })
             })
             .optional()
@@ -985,7 +1104,7 @@ impl Store {
         let rows = stmt
             .query_map(params![account, folder], |r| {
                 let s = row_to_summary(r)?;
-                let body: String = r.get(18)?;
+                let body: String = r.get(20)?;
                 Ok(MailItem {
                     account: s.account,
                     uid: s.uid,
@@ -1005,10 +1124,212 @@ impl Store {
                     unread: s.unread,
                     starred: s.starred,
                     attachments: s.attachments,
+                    security: s.security,
+                    unsubscribe: s.unsubscribe,
                 })
             })
             .map_err(err)?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ------------------------------------------------------------ 自定义彩色标签（Labels）
+
+    pub fn list_labels(&self) -> Result<Vec<LabelItem>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare_cached("SELECT id, name, color FROM labels ORDER BY name ASC").map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok(LabelItem { id: r.get(0)?, name: r.get(1)?, color: r.get(2)? }))
+            .map_err(err)?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn upsert_label(&self, id: &str, name: &str, color: &str) -> Result<LabelItem, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("标签名称不能为空".into());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.prepare_cached("INSERT OR REPLACE INTO labels(id, name, color) VALUES(?1,?2,?3)")
+            .map_err(err)?
+            .execute(params![id, trimmed, color])
+            .map_err(err)?;
+        Ok(LabelItem { id: id.to_string(), name: trimmed.to_string(), color: color.to_string() })
+    }
+
+    pub fn delete_label(&self, id: &str) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(err)?;
+        tx.execute("DELETE FROM mail_labels WHERE label_id=?1", params![id]).map_err(err)?;
+        tx.execute("DELETE FROM labels WHERE id=?1", params![id]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    pub fn set_mail_label(&self, account: &str, folder: &str, uid: u32, label_id: &str, on: bool) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        if on {
+            conn.prepare_cached("INSERT OR IGNORE INTO mail_labels(account, folder, uid, label_id) VALUES(?1,?2,?3,?4)")
+                .map_err(err)?
+                .execute(params![account, folder, uid, label_id])
+                .map_err(err)?;
+        } else {
+            conn.prepare_cached("DELETE FROM mail_labels WHERE account=?1 AND folder=?2 AND uid=?3 AND label_id=?4")
+                .map_err(err)?
+                .execute(params![account, folder, uid, label_id])
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ 跟进提醒 / 等回复追踪（Follow-ups）
+
+    pub fn set_follow_up(
+        &self,
+        account: &str,
+        message_id: &str,
+        folder: &str,
+        uid: u32,
+        subject: &str,
+        peer: &str,
+        due_at: i64,
+    ) -> Result<FollowUpEntry, String> {
+        let key = if message_id.trim().is_empty() {
+            format!("uid:{folder}:{uid}")
+        } else {
+            message_id.trim().trim_matches(['<', '>']).to_string()
+        };
+        let now = now_secs();
+        let conn = self.conn.lock().unwrap();
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO follow_ups(account, message_id, folder, uid, subject, peer, due_at, status, updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,'open',?8)",
+        )
+        .map_err(err)?
+        .execute(params![account, key, folder, uid, subject, peer, due_at, now])
+        .map_err(err)?;
+        Ok(FollowUpEntry {
+            account_id: account.to_string(),
+            message_id: key,
+            folder: folder.to_string(),
+            uid,
+            subject: subject.to_string(),
+            peer: peer.to_string(),
+            due_at,
+            status: "open".into(),
+            updated_at: now,
+        })
+    }
+
+    pub fn list_follow_ups(&self) -> Result<Vec<FollowUpEntry>, String> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT account, message_id, folder, uid, subject, peer, due_at, status, updated_at
+                 FROM follow_ups
+                 ORDER BY CASE status WHEN 'due' THEN 0 WHEN 'open' THEN 1 WHEN 'replied' THEN 2 ELSE 3 END, due_at ASC",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FollowUpEntry {
+                    account_id: r.get(0)?,
+                    message_id: r.get(1)?,
+                    folder: r.get(2)?,
+                    uid: r.get(3)?,
+                    subject: r.get(4)?,
+                    peer: r.get(5)?,
+                    due_at: r.get(6)?,
+                    status: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            })
+            .map_err(err)?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn update_follow_up_status(&self, account: &str, message_id: &str, status: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare_cached("UPDATE follow_ups SET status=?3, updated_at=?4 WHERE account=?1 AND message_id=?2")
+            .map_err(err)?
+            .execute(params![account, message_id, status, now_secs()])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn remove_follow_up(&self, account: &str, message_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.prepare_cached("DELETE FROM follow_ups WHERE account=?1 AND message_id=?2")
+            .map_err(err)?
+            .execute(params![account, message_id])
+            .map_err(err)?;
+        Ok(())
+    }
+
+    /// 扫描并原子将到期的 `open` 跟进标记为 `due`，返回刚到期的条目供后台弹桌面提醒
+    pub fn trigger_due_follow_ups(&self, now_ms: i64) -> Result<Vec<FollowUpEntry>, String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(err)?;
+        let list: Vec<FollowUpEntry> = {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT account, message_id, folder, uid, subject, peer, due_at, status, updated_at
+                     FROM follow_ups WHERE status='open' AND due_at<=?1 ORDER BY due_at ASC",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![now_ms], |r| {
+                    Ok(FollowUpEntry {
+                        account_id: r.get(0)?,
+                        message_id: r.get(1)?,
+                        folder: r.get(2)?,
+                        uid: r.get(3)?,
+                        subject: r.get(4)?,
+                        peer: r.get(5)?,
+                        due_at: r.get(6)?,
+                        status: "due".into(),
+                        updated_at: now_secs(),
+                    })
+                })
+                .map_err(err)?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for item in &list {
+            tx.prepare_cached("UPDATE follow_ups SET status='due', updated_at=?3 WHERE account=?1 AND message_id=?2")
+                .map_err(err)?
+                .execute(params![item.account_id, item.message_id, now_secs()])
+                .map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(list)
+    }
+
+    /// 新邮件到达收件箱时，若其 `references` 命中某条待跟进记录的 `message_id`，自动标记为 `replied`
+    pub fn auto_resolve_replied_follow_ups(&self, account: &str, fresh: &[MailItem]) -> Result<u32, String> {
+        let mut refs: HashSet<String> = HashSet::new();
+        for m in fresh {
+            for r in &m.references {
+                let clean = r.trim().trim_matches(['<', '>']);
+                if !clean.is_empty() {
+                    refs.insert(clean.to_string());
+                }
+            }
+        }
+        if refs.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut resolved = 0u32;
+        for id in refs {
+            let n = conn
+                .prepare_cached(
+                    "UPDATE follow_ups SET status='replied', updated_at=?3
+                     WHERE account=?1 AND message_id=?2 AND status IN ('open','due')",
+                )
+                .map_err(err)?
+                .execute(params![account, id, now_secs()])
+                .map_err(err)?;
+            resolved += n as u32;
+        }
+        Ok(resolved)
     }
 
     // ------------------------------------------------------------ AI 邮件摘要缓存
@@ -1235,6 +1556,8 @@ impl Store {
                     encoding: None,
                 })
                 .collect(),
+            security: None,
+            unsubscribe: None,
         };
         Self::insert_tx(&tx, account, "drafts", &item)?;
         tx.execute(
@@ -1329,6 +1652,8 @@ impl Store {
         tx.execute("DELETE FROM kept_unread WHERE account=?1", params![account]).map_err(err)?;
         tx.execute("DELETE FROM outbox WHERE account=?1", params![account]).map_err(err)?;
         tx.execute("DELETE FROM ai_summaries WHERE account=?1", params![account]).map_err(err)?;
+        tx.execute("DELETE FROM mail_labels WHERE account=?1", params![account]).map_err(err)?;
+        tx.execute("DELETE FROM follow_ups WHERE account=?1", params![account]).map_err(err)?;
         tx.execute("DELETE FROM folders WHERE account=?1", params![account]).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -1368,6 +1693,8 @@ mod tests {
             } else {
                 vec![]
             },
+            security: None,
+            unsubscribe: None,
         }
     }
 
@@ -1475,11 +1802,29 @@ mod tests {
         s.remove_outbox("sch_future").unwrap();
         assert!(s.list_outbox().unwrap().is_empty());
 
-        // AI 摘要缓存与账号级联删除
+        // AI 摘要缓存、标签筛选与跟进自动回复消解
         s.save_ai_summary("me@qq.com", "inbox", 10, "• 结论：周五下午三点开会").unwrap();
         assert_eq!(s.get_ai_summary("me@qq.com", "inbox", 10).unwrap().as_deref(), Some("• 结论：周五下午三点开会"));
+
+        s.apply_sync("me@qq.com", "inbox", &full(1, &[item(10, "报价确认", "请查看方案", false)])).unwrap();
+        s.upsert_label("lbl-inv", "发票", "#ea580c").unwrap();
+        s.set_mail_label("me@qq.com", "inbox", 10, "lbl-inv", true).unwrap();
+        let labeled = s.search("label:发票", Some("me@qq.com"), false).unwrap();
+        assert_eq!(labeled.len(), 1);
+        assert_eq!(labeled[0].labels, vec!["lbl-inv"]);
+
+        s.set_follow_up("me@qq.com", "sent-1@qq.com", "sent", 5, "合作方案", "boss@corp.com", 1000).unwrap();
+        let due = s.trigger_due_follow_ups(1500).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].status, "due");
+        let mut reply = item(11, "Re: 合作方案", "好的", false);
+        reply.references = vec!["sent-1@qq.com".into()];
+        assert_eq!(s.auto_resolve_replied_follow_ups("me@qq.com", &[reply]).unwrap(), 1);
+        assert_eq!(s.list_follow_ups().unwrap()[0].status, "replied");
+
         s.delete_account("me@qq.com").unwrap();
         assert!(s.get_ai_summary("me@qq.com", "inbox", 10).unwrap().is_none());
+        assert!(s.list_follow_ups().unwrap().is_empty());
         drop(s);
         let _ = std::fs::remove_file(path);
     }

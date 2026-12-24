@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, ChevronUp, Download, ExternalLink, Eye, FolderDown, Forward, Inbox, Info, Loader2, MailOpen, MailPlus, Maximize2, PanelRight, Paperclip, Pencil, RefreshCw, Reply, ReplyAll, ShieldAlert, Sparkles, Trash2, UserPlus, Wand2, X } from 'lucide-react'
+import { AlarmClock, ArrowLeft, Ban, Check, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, FolderDown, Forward, Inbox, Info, KeyRound, Loader2, MailOpen, MailPlus, Maximize2, PanelRight, Paperclip, Pencil, RefreshCw, Reply, ReplyAll, ShieldAlert, Sparkles, Tag, Trash2, UserPlus, Wand2, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { draftAiReplyHtml, loadCachedSummary, summarizeMail, toggleSummaryOpen, useAiSummary, type ReplyTone } from '../ai'
@@ -7,6 +7,7 @@ import { buildCompose, fullDate, restoreDraft, type ComposeMode } from '../compo
 import { findContact, useContacts } from '../contacts'
 import { isAutomated, readSignature } from '../extract'
 import { openLink, splitLinks } from '../links'
+import { extractOtp } from '../otp'
 import { useSettings } from '../settings'
 import { deletesForever, findMail, hydrateMail, position, threadMails, useStore } from '../store'
 import { useTranslation } from '../translate'
@@ -26,12 +27,12 @@ const folderName: Record<FolderKind, string> = {
 }
 
 /** 纯文本正文：网址变成可以点的链接 */
-function TextLine({ text }: { text: string }) {
+function TextLine({ text, risky }: { text: string; risky: boolean }) {
   return (
     <p>
       {splitLinks(text).map((part, i) =>
         i % 2 ? (
-          <a key={i} href={part} className="break-all text-link hover:underline" onClick={(e) => { e.preventDefault(); void openLink(part, part) }}>
+          <a key={i} href={part} className="break-all text-link hover:underline" onClick={(e) => { e.preventDefault(); void openLink(part, part, risky) }}>
             {part}
           </a>
         ) : (
@@ -223,6 +224,141 @@ function Attachments({ mail }: { mail: Mail }) {
   )
 }
 
+/** 分级克制的离线安全警示横幅：safe 邮件完全隐藏，仅 suspicious/dangerous 出现 */
+function SecurityBanner({ mail }: { mail: Mail }) {
+  const sec = mail.security
+  if (!sec || sec.verdict === 'safe') return null
+  const dangerous = sec.verdict === 'dangerous'
+  return (
+    <div
+      role="alert"
+      className={`fade-in mt-4 rounded-xl border px-4 py-3 text-sm ${
+        dangerous
+          ? 'border-danger/40 bg-danger/10 text-danger'
+          : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+      }`}
+    >
+      <div className="flex items-center gap-2 font-semibold">
+        <ShieldAlert size={16} className="shrink-0" />
+        <span>{dangerous ? '高风险钓鱼或伪造警告' : '这封邮件存在可疑安全信号'}</span>
+      </div>
+      {sec.reasons && sec.reasons.length > 0 && (
+        <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs leading-5">
+          {sec.reasons.map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-1.5 text-[11px] opacity-80">请勿轻易透露密码或转账；点击邮件内任何链接前都会再次核对目标域名。</div>
+    </div>
+  )
+}
+
+/** 离线零延迟验证码胶囊：命中登录/安全验证码时一键复制 */
+function OtpPill({ mail }: { mail: Mail }) {
+  const showToast = useStore((s) => s.showToast)
+  const [copied, setCopied] = useState(false)
+  const code = useMemo(() => extractOtp(mail.subject, mail.body), [mail.subject, mail.body])
+  if (!code) return null
+  const copy = () => {
+    void navigator.clipboard.writeText(code).then(
+      () => {
+        setCopied(true)
+        showToast(`已复制验证码 ${code}`)
+        setTimeout(() => setCopied(false), 2000)
+      },
+      () => showToast('复制失败，请手动选择验证码'),
+    )
+  }
+  return (
+    <div className="fade-in mt-4 flex items-center gap-2.5 rounded-xl border border-accent/25 bg-accent-soft/50 px-3.5 py-2 text-sm">
+      <KeyRound size={15} className="shrink-0 text-accent" />
+      <span className="text-xs text-muted">识别到验证码</span>
+      <code className="selectable rounded bg-panel px-2 py-0.5 font-mono text-base font-bold tracking-widest text-accent">{code}</code>
+      <button
+        onClick={copy}
+        className="ml-auto flex shrink-0 items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-on-primary"
+      >
+        {copied ? <Check size={13} /> : <Copy size={13} />}
+        {copied ? '已复制' : '一键复制'}
+      </button>
+    </div>
+  )
+}
+
+/** RFC 2369 / RFC 8058 一键退订按钮（放在发件人行右侧，退订后原地变成已退订标记） */
+function UnsubscribeBtn({ mail }: { mail: Mail }) {
+  const unsub = mail.unsubscribe
+  const done = useStore((s) => !!s.unsubscribedIds[mail.id])
+  const markUnsubscribed = useStore((s) => s.markUnsubscribed)
+  const showToast = useStore((s) => s.showToast)
+  const [busy, setBusy] = useState(false)
+
+  if (!unsub || (!unsub.http && !unsub.mailto)) return null
+  if (done) {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+        <Check size={11} /> 已退订
+      </span>
+    )
+  }
+
+  const run = async () => {
+    if (busy) return
+    if (unsub.one_click && unsub.http) {
+      let host = ''
+      try {
+        host = new URL(unsub.http).hostname
+      } catch {
+        /* ignore */
+      }
+      if (!window.confirm(`退订来自「${mail.fromName}」的订阅邮件？\n\n将按 RFC 8058 标准直接向 ${host} 发送一键退订请求，无需打开对方网站。`)) return
+      if (!api.isTauri) {
+        markUnsubscribed(mail.id)
+        return showToast('已标记退订（浏览器预览模式）')
+      }
+      setBusy(true)
+      try {
+        const msg = await api.unsubscribeOneClick(unsub.http)
+        markUnsubscribed(mail.id)
+        showToast(msg)
+      } catch (e) {
+        showToast(String(e))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    if (unsub.http) {
+      let host = unsub.http
+      try {
+        host = new URL(unsub.http).hostname
+      } catch {
+        /* ignore */
+      }
+      if (!window.confirm(`将用系统浏览器打开 ${host} 的退订页面，确认继续吗？`)) return
+      await api.openUrl(unsub.http)
+      markUnsubscribed(mail.id)
+      return
+    }
+    if (unsub.mailto) {
+      await openLink(unsub.mailto, unsub.mailto)
+    }
+  }
+
+  return (
+    <button
+      onClick={() => void run()}
+      disabled={busy}
+      title={unsub.one_click ? '支持 RFC 8058 后台一键退订，无需打开网页' : '退订此发件人的订阅邮件'}
+      className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+    >
+      {busy ? <Loader2 size={12} className="animate-spin" /> : <Ban size={12} />}
+      退订
+    </button>
+  )
+}
+
 function Body({ mail }: { mail: Mail }) {
   const cached = useStore((s) => s.bodies[mail.id])
   const ensureBodies = useStore((s) => s.ensureBodies)
@@ -239,6 +375,7 @@ function Body({ mail }: { mail: Mail }) {
   const on = t?.status === 'done' && t.show
   const body = (on && t.body) || hydrated.body
   const server = useStore((s) => s.accounts.find((a) => a.id === mail.accountId)?.cloud)
+  const risky = mail.security?.verdict === 'suspicious' || mail.security?.verdict === 'dangerous'
 
   if (!loaded && api.isTauri) {
     return (
@@ -252,15 +389,17 @@ function Body({ mail }: { mail: Mail }) {
 
   return (
     <>
+      <SecurityBanner mail={mail} />
+      <OtpPill mail={hydrated} />
       <TranslateBar mail={hydrated} />
       {hydrated.html ? (
         <div className="selectable mt-5">
-          <HtmlBody html={(on && t.html) || hydrated.html} mailId={mail.id} own={server && `${server}/attachments/`} />
+          <HtmlBody html={(on && t.html) || hydrated.html} mailId={mail.id} own={server && `${server}/attachments/`} risky={risky} />
         </div>
       ) : body.length ? (
         <article className="selectable mt-5 max-w-3xl space-y-3 leading-7 [overflow-wrap:anywhere]">
           {body.map((p, i) => (
-            <TextLine key={i} text={p} />
+            <TextLine key={i} text={p} risky={risky} />
           ))}
         </article>
       ) : (
@@ -312,6 +451,7 @@ function Sender({ mail, size = 40 }: { mail: Mail; size?: number }) {
               {mail.fromName} <span className="font-normal text-muted">&lt;{mail.fromAddress}&gt;</span>
             </div>
             <AddContact mail={mail} />
+            <UnsubscribeBtn mail={mail} />
           </div>
           <div className="text-xs tabular-nums text-muted">{fullDate(mail)}</div>
         </div>
@@ -438,6 +578,13 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
   const mails = useStore((s) => s.mails)
   const searchResults = useStore((s) => s.searchResults)
   const deleting = useStore((s) => s.deleting)
+  const labels = useStore((s) => s.labels)
+  const followUps = useStore((s) => s.followUps)
+  const saveLabel = useStore((s) => s.saveLabel)
+  const toggleMailLabel = useStore((s) => s.toggleMailLabel)
+  const setFollowUp = useStore((s) => s.setFollowUp)
+  const updateFollowUpStatus = useStore((s) => s.updateFollowUpStatus)
+  const removeFollowUp = useStore((s) => s.removeFollowUp)
   const remove = useStore((s) => s.remove)
   const move = useStore((s) => s.move)
   const markUnread = useStore((s) => s.markUnread)
@@ -450,6 +597,9 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
   const [box, wide] = useRoom()
   const [showMeta, setShowMeta] = useState(false)
   const [aiReplyOpen, setAiReplyOpen] = useState(false)
+  const [labelOpen, setLabelOpen] = useState(false)
+  const [newLabel, setNewLabel] = useState('')
+  const [followOpen, setFollowOpen] = useState(false)
   const [aiDrafting, setAiDrafting] = useState(false)
   const [customPrompt, setCustomPrompt] = useState('')
 
@@ -488,6 +638,23 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
   const cloud = !!accounts.find((a) => a.id === picked.accountId)?.cloud
   const isDraft = mail.folder === 'drafts'
   const panel = wide && panelOn && !reading
+  const followKey = mail.messageId || `uid:${mail.folder}:${mail.uid}`
+  const activeFollowUp = followUps.find((f) => f.account_id === mail.accountId && f.message_id === followKey)
+  const mailLabels = (mail.labels ?? []).map((id) => labels.find((l) => l.id === id)).filter((x): x is api.LabelItem => !!x)
+
+  const followPresets = () => {
+    const now = new Date()
+    const today18 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() < 18 ? 18 : 21, 0, 0)
+    const tomorrow9 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9, 0, 0)
+    const in3d = new Date(now.getTime() + 3 * 24 * 3600_000)
+    const in7d = new Date(now.getTime() + 7 * 24 * 3600_000)
+    const list: { label: string; ts: number }[] = []
+    if (today18.getTime() > now.getTime() + 10 * 60_000) list.push({ label: `今天 ${today18.getHours()}:00`, ts: today18.getTime() })
+    list.push({ label: '明早 09:00', ts: tomorrow9.getTime() })
+    list.push({ label: '3 天后', ts: in3d.getTime() })
+    list.push({ label: '1 周后', ts: in7d.getTime() })
+    return list
+  }
 
   const runAiReply = async (tone: ReplyTone, custom?: string) => {
     if (aiDrafting) return
@@ -535,10 +702,113 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
           {!isDraft && (
             <>
               <span className="mx-1 h-4 w-px bg-line" />
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    setLabelOpen((v) => !v)
+                    setFollowOpen(false)
+                    setAiReplyOpen(false)
+                  }}
+                  title="贴标签"
+                  aria-label="贴标签"
+                  className="icon-btn"
+                >
+                  <Tag size={17} />
+                </button>
+                {labelOpen && (
+                  <div className="float-in absolute right-0 top-full z-20 mt-1 w-52 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-2 shadow-2xl">
+                    <div className="px-2 py-1 text-[11px] font-medium text-muted">邮件标签</div>
+                    {labels.map((l) => {
+                      const on = mail.labels?.includes(l.id) ?? false
+                      return (
+                        <button
+                          key={l.id}
+                          onClick={() => void toggleMailLabel(mail, l.id)}
+                          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-hover"
+                        >
+                          <span className="flex h-3.5 w-3.5 items-center justify-center">
+                            {on ? <Check size={12} className="text-accent" /> : <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                        </button>
+                      )
+                    })}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        if (!newLabel.trim()) return
+                        const colors = ['#1e6fff', '#16a34a', '#ea580c', '#9333ea', '#d9363e', '#0891b2']
+                        const color = colors[labels.length % colors.length]
+                        void saveLabel(newLabel, color).then((created) => {
+                          if (created) {
+                            void toggleMailLabel(mail, created.id)
+                            setNewLabel('')
+                          }
+                        })
+                      }}
+                      className="mt-1.5 flex items-center gap-1 border-t border-line pt-2"
+                    >
+                      <input
+                        value={newLabel}
+                        onChange={(e) => setNewLabel(e.target.value)}
+                        placeholder="新建标签回车…"
+                        className="selectable min-w-0 flex-1 rounded-md border border-line bg-transparent px-2 py-1 text-xs outline-none focus:border-accent"
+                      />
+                    </form>
+                  </div>
+                )}
+              </div>
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    setFollowOpen((v) => !v)
+                    setLabelOpen(false)
+                    setAiReplyOpen(false)
+                  }}
+                  title="设跟进提醒 / 等回复追踪"
+                  aria-label="跟进提醒"
+                  className={`icon-btn ${activeFollowUp?.status === 'due' ? 'text-danger' : activeFollowUp?.status === 'open' ? 'text-accent' : ''}`}
+                >
+                  <AlarmClock size={17} />
+                </button>
+                {followOpen && (
+                  <div className="float-in absolute right-0 top-full z-20 mt-1 w-48 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-1.5 shadow-2xl">
+                    <div className="px-2 py-1 text-[11px] font-medium text-muted">到点没回复提醒我</div>
+                    {followPresets().map((p) => (
+                      <button
+                        key={p.label}
+                        onClick={() => {
+                          setFollowOpen(false)
+                          void setFollowUp(mail, p.ts)
+                        }}
+                        className="block w-full rounded-lg px-2 py-1.5 text-left text-xs hover:bg-hover"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    {activeFollowUp && (
+                      <button
+                        onClick={() => {
+                          setFollowOpen(false)
+                          void removeFollowUp(activeFollowUp.account_id, activeFollowUp.message_id)
+                        }}
+                        className="mt-1 block w-full border-t border-line px-2 pb-1 pt-2 text-left text-xs text-danger hover:bg-danger/10"
+                      >
+                        取消跟进提醒
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <span className="mx-1 h-4 w-px bg-line" />
               <Tool icon={Sparkles} label="AI 总结要点与待办" onClick={() => void summarizeMail(mail, thread)} />
               <div className="relative">
                 <button
-                  onClick={() => setAiReplyOpen((v) => !v)}
+                  onClick={() => {
+                    setAiReplyOpen((v) => !v)
+                    setLabelOpen(false)
+                    setFollowOpen(false)
+                  }}
                   disabled={aiDrafting}
                   title="AI 帮写回复"
                   aria-label="AI 帮写回复"
@@ -598,7 +868,33 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
         </div>
         {showMeta && (
           <div className="selectable border-b border-line bg-hover/60 px-4 py-2 font-mono text-[11px] leading-5 text-muted">
-            <div>UID: {mail.uid} · 文件夹: {mail.folder} · 账号: {mail.accountId}</div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>UID: {mail.uid} · 文件夹: {mail.folder} · 账号: {mail.accountId}</span>
+              {mail.security && (mail.security.spf || mail.security.dkim || mail.security.dmarc) && (
+                <span className="inline-flex items-center gap-1.5">
+                  {(['spf', 'dkim', 'dmarc'] as const).map((k) => {
+                    const val = mail.security?.[k]
+                    if (!val) return null
+                    const ok = val === 'pass'
+                    const bad = val === 'fail' || val === 'softfail'
+                    return (
+                      <span
+                        key={k}
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          ok
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : bad
+                              ? 'bg-danger/15 text-danger'
+                              : 'bg-hover text-muted'
+                        }`}
+                      >
+                        {k}: {val}
+                      </span>
+                    )
+                  })}
+                </span>
+              )}
+            </div>
             {mail.messageId && <div className="truncate">Message-ID: {mail.messageId}</div>}
             {mail.deliveredTo && <div className="truncate">Delivered-To: {mail.deliveredTo}</div>}
             {mail.references.length > 0 && <div className="truncate">References: {mail.references.join(' ')}</div>}
@@ -611,6 +907,51 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
               {mail.subject}
               {many && <span className="ml-2 align-middle text-sm font-normal text-muted">{thread.length} 封往来</span>}
             </h1>
+
+            {(mailLabels.length > 0 || activeFollowUp) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                {mailLabels.map((l) => (
+                  <span
+                    key={l.id}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-0.5 text-xs font-medium"
+                  >
+                    <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />
+                    {l.name}
+                    <button onClick={() => void toggleMailLabel(mail, l.id)} aria-label={`移除标签 ${l.name}`} className="text-muted hover:text-ink">
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                {activeFollowUp && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      activeFollowUp.status === 'due'
+                        ? 'bg-danger/15 text-danger'
+                        : activeFollowUp.status === 'replied'
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-accent-soft text-accent'
+                    }`}
+                  >
+                    <AlarmClock size={12} />
+                    {activeFollowUp.status === 'due'
+                      ? '跟进提醒已到期'
+                      : activeFollowUp.status === 'replied'
+                        ? '对方已回复'
+                        : activeFollowUp.status === 'done'
+                          ? '已处理'
+                          : `跟进提醒：${new Date(activeFollowUp.due_at).getMonth() + 1}/${new Date(activeFollowUp.due_at).getDate()} ${new Date(activeFollowUp.due_at).toTimeString().slice(0, 5)}`}
+                    {(activeFollowUp.status === 'due' || activeFollowUp.status === 'open') && (
+                      <button
+                        onClick={() => void updateFollowUpStatus(activeFollowUp.account_id, activeFollowUp.message_id, 'done')}
+                        className="ml-1 underline"
+                      >
+                        标为已处理
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
 
             {!many && (
               <div className="mt-4 flex items-center gap-3">

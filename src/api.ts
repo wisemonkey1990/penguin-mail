@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { Contact } from './contacts'
-import type { FolderKind, Mail } from './types'
+import type { FolderKind, Mail, MailSecurity, UnsubscribeInfo } from './types'
 
 /** 是否运行在 Tauri 桌面壳里（浏览器预览时为 false，使用示例数据） */
 export const isTauri = '__TAURI_INTERNALS__' in window
@@ -40,6 +40,9 @@ interface RawMail {
   unread: boolean
   starred: boolean
   attachments: { name: string; size: number }[]
+  security?: MailSecurity | null
+  unsubscribe?: UnsubscribeInfo | null
+  labels?: string[]
 }
 
 export interface MailBody {
@@ -60,11 +63,17 @@ export interface Provider {
 }
 
 export const providers: Provider[] = [
-  { key: 'qq', name: 'QQ邮箱', imap_host: 'imap.qq.com', imap_port: 993, smtp_host: 'smtp.qq.com', smtp_port: 465, autoSaveSent: true, hint: '网页版 QQ 邮箱 → 设置 → 账号 → 开启 IMAP/SMTP 服务，生成授权码' },
+  { key: 'qq', name: 'QQ邮箱', imap_host: 'imap.qq.com', imap_port: 993, smtp_host: 'smtp.qq.com', smtp_port: 465, autoSaveSent: true, hint: '网页版 QQ 邮箱 → 设置 → 账号 → 开启 IMAP/SMTP 服务，生成授权码（支持 qq.com / foxmail.com）' },
   { key: '163', name: '163邮箱', imap_host: 'imap.163.com', imap_port: 993, smtp_host: 'smtp.163.com', smtp_port: 465, autoSaveSent: true, hint: '网页版 163 邮箱 → 设置 → POP3/SMTP/IMAP，开启服务并获取授权码' },
   { key: '126', name: '126邮箱', imap_host: 'imap.126.com', imap_port: 993, smtp_host: 'smtp.126.com', smtp_port: 465, autoSaveSent: true, hint: '网页版 126 邮箱 → 设置 → POP3/SMTP/IMAP，开启服务并获取授权码' },
-  { key: 'gmail', name: 'Gmail', imap_host: 'imap.gmail.com', imap_port: 993, smtp_host: 'smtp.gmail.com', smtp_port: 465, autoSaveSent: true, hint: '需开启两步验证，并生成“应用专用密码”' },
+  { key: 'yeah', name: 'yeah.net', imap_host: 'imap.yeah.net', imap_port: 993, smtp_host: 'smtp.yeah.net', smtp_port: 465, autoSaveSent: true, hint: '网页版 yeah.net → 设置 → POP3/SMTP/IMAP，开启服务并获取授权码' },
+  { key: 'gmail', name: 'Gmail', imap_host: 'imap.gmail.com', imap_port: 993, smtp_host: 'smtp.gmail.com', smtp_port: 465, autoSaveSent: true, hint: '需开启两步验证，并在 myaccount.google.com/apppasswords 生成 16 位应用专用密码' },
+  { key: 'icloud', name: 'iCloud 邮件', imap_host: 'imap.mail.me.com', imap_port: 993, smtp_host: 'smtp.mail.me.com', smtp_port: 587, autoSaveSent: true, hint: '在 account.apple.com → 登录与安全 → App 专用密码中生成' },
   { key: 'outlook', name: 'Outlook', imap_host: 'outlook.office365.com', imap_port: 993, smtp_host: 'smtp.office365.com', smtp_port: 587, autoSaveSent: true, hint: '需使用应用密码；仅支持 OAuth 的账号暂不能接入' },
+  { key: 'exmail', name: '腾讯企业邮', imap_host: 'imap.exmail.qq.com', imap_port: 993, smtp_host: 'smtp.exmail.qq.com', smtp_port: 465, autoSaveSent: true, hint: '若开启安全登录，请在企业邮 → 设置 → 账户 → 客户端专用密码中生成' },
+  { key: 'aliyun', name: '阿里个人邮', imap_host: 'imap.aliyun.com', imap_port: 993, smtp_host: 'smtp.aliyun.com', smtp_port: 465, autoSaveSent: true, hint: '网页版 → 设置 → 账户 → POP3/SMTP 及 IMAP/SMTP 中开启 IMAP' },
+  { key: 'qiye-aliyun', name: '阿里企业邮', imap_host: 'imap.qiye.aliyun.com', imap_port: 993, smtp_host: 'smtp.qiye.aliyun.com', smtp_port: 465, autoSaveSent: true, hint: '若开启三方客户端安全密码，请在设置 → 账户与安全中生成' },
+  { key: 'qiye-163', name: '网易企业邮', imap_host: 'imaphz.qiye.163.com', imap_port: 993, smtp_host: 'smtphz.qiye.163.com', smtp_port: 465, autoSaveSent: true, hint: '如开启客户端授权密码，请使用授权密码登录' },
   { key: 'cloud', name: 'Cloud Mail', imap_host: '', imap_port: 0, smtp_host: '', smtp_port: 0, autoSaveSent: true, hint: '自己部署的 Cloud Mail 服务，用网页版的邮箱地址和密码登录' },
   { key: 'custom', name: '其他 IMAP', imap_host: '', imap_port: 993, smtp_host: '', smtp_port: 465, autoSaveSent: false, hint: '手动填写服务器地址与端口' },
 ]
@@ -117,6 +126,9 @@ function toMail(fallbackAccount: string, r: RawMail): Mail {
     unread: r.unread,
     starred: r.starred,
     attachments: r.attachments.map((a) => ({ name: a.name, size: formatSize(a.size) })),
+    security: r.security ?? undefined,
+    unsubscribe: r.unsubscribe ?? undefined,
+    labels: r.labels ?? [],
   }
 }
 
@@ -280,12 +292,54 @@ export interface StorageStats {
   outbox_count: number
 }
 
+export interface LabelItem {
+  id: string
+  name: string
+  color: string
+}
+
+export interface FollowUpEntry {
+  account_id: string
+  message_id: string
+  folder: FolderKind
+  uid: number
+  subject: string
+  peer: string
+  due_at: number
+  status: 'open' | 'due' | 'replied' | 'done'
+  updated_at: number
+}
+
 export const listOutbox = () => invoke<OutboxEntry[]>('list_outbox')
 export const enqueueOutbox = (id: string, accountId: string, out: OutMail, lastError: string, sendAt = 0) =>
   invoke<OutboxEntry>('enqueue_outbox', { id, accountId, out, lastError, sendAt })
 export const retryOutbox = (id: string) => invoke<void>('retry_outbox', { id })
 export const flushOutbox = () => invoke<{ sent: number; failed: number }>('flush_outbox')
 export const removeOutbox = (id: string) => invoke<void>('remove_outbox', { id })
+export const unsubscribeOneClick = (url: string) => invoke<string>('unsubscribe_one_click', { url })
+export const listLabels = () => (isTauri ? invoke<LabelItem[]>('list_labels') : Promise.resolve([]))
+export const upsertLabel = (id: string, name: string, color: string) =>
+  isTauri ? invoke<LabelItem>('upsert_label', { id, name, color }) : Promise.resolve({ id, name, color })
+export const deleteLabel = (id: string) => (isTauri ? invoke<void>('delete_label', { id }) : Promise.resolve())
+export const setMailLabel = (accountId: string, folder: FolderKind, uid: number, labelId: string, on: boolean) =>
+  isTauri ? invoke<void>('set_mail_label', { accountId, folder, uid, labelId, on }) : Promise.resolve()
+export const listFollowUps = () => (isTauri ? invoke<FollowUpEntry[]>('list_follow_ups') : Promise.resolve([]))
+export const setFollowUp = (
+  accountId: string,
+  messageId: string,
+  folder: FolderKind,
+  uid: number,
+  subject: string,
+  peer: string,
+  dueAt: number,
+) =>
+  isTauri
+    ? invoke<FollowUpEntry>('set_follow_up', { accountId, messageId, folder, uid, subject, peer, dueAt })
+    : Promise.resolve({ account_id: accountId, message_id: messageId, folder, uid, subject, peer, due_at: dueAt, status: 'open' as const, updated_at: Math.floor(Date.now() / 1000) })
+export const updateFollowUpStatus = (accountId: string, messageId: string, status: 'open' | 'due' | 'replied' | 'done') =>
+  isTauri ? invoke<void>('update_follow_up_status', { accountId, messageId, status }) : Promise.resolve()
+export const removeFollowUp = (accountId: string, messageId: string) =>
+  isTauri ? invoke<void>('remove_follow_up', { accountId, messageId }) : Promise.resolve()
 export const loadRules = () => (isTauri ? invoke<MailRule[]>('load_rules') : Promise.resolve([]))
 export const saveRules = (rules: MailRule[]) => (isTauri ? invoke<void>('save_rules', { rules }) : Promise.resolve())
 export const applyRulesNow = (accountId: string | null) =>

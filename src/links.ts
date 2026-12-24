@@ -25,8 +25,8 @@ export function isDeceptive(url: string, text: string) {
   return claimed !== real && !real.endsWith(`.${claimed}`) && !claimed.endsWith(`.${real}`)
 }
 
-/** 打开邮件里的链接：网页交给系统浏览器，mailto 直接写信，其余一律不处理 */
-export async function openLink(url: string, text: string) {
+/** 打开邮件里的链接：网页交给系统浏览器，mailto 直接写信，其余一律不处理；风险邮件强制确认域名 */
+export async function openLink(url: string, text: string, risky = false) {
   const s = useStore.getState()
   if (/^mailto:/i.test(url)) {
     const [to, params] = url.slice(7).split('?')
@@ -47,6 +47,13 @@ export async function openLink(url: string, text: string) {
   if (
     isDeceptive(url, text) &&
     !window.confirm(`这个链接显示的是 ${claimedHost(text)}，实际会打开：\n\n${host(url)}\n\n可能是钓鱼链接，仍要打开吗？`)
+  ) {
+    return
+  }
+  if (
+    risky &&
+    !isDeceptive(url, text) &&
+    !window.confirm(`这封邮件被标记为存在钓鱼或安全风险。\n\n该链接将打开域名：${host(url)}\n完整地址：${url}\n\n确认要继续打开吗？`)
   ) {
     return
   }

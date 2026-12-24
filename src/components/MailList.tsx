@@ -95,9 +95,10 @@ function BatchBar({ total }: { total: number }) {
     </button>
   )
   return (
-    <div role="toolbar" aria-label="批量操作" className="fade-in flex h-8 items-center gap-0.5 border-b border-line px-3">
+    <div role="toolbar" aria-label="批量操作" className="fade-in @container flex h-8 items-center gap-0.5 border-b border-line px-3">
       {act('取消选择（Esc）', <X size={16} />, clearChecked)}
-      <span className="ml-1 truncate text-sm font-medium tabular-nums"><Morph text={`已选 ${ids.length} 封`} /></span>
+      <span className="ml-1 hidden truncate text-sm font-medium tabular-nums @[260px]:inline"><Morph text={`已选 ${ids.length} 封`} /></span>
+      <span className="ml-1 truncate text-sm font-medium tabular-nums @[260px]:hidden">{ids.length}</span>
       {!all && (
         <button onClick={checkAll} title="全选（Ctrl+A）" className="ml-1 shrink-0 rounded px-1.5 py-0.5 text-xs text-accent hover:bg-accent-soft">
           全选
@@ -126,6 +127,9 @@ interface RowModel {
   isDeleting: boolean
   hasAttachments: boolean
   accountName: string
+  accountColor: string
+  riskVerdict?: 'suspicious' | 'dangerous'
+  labelItems: api.LabelItem[]
 }
 
 interface DayModel {
@@ -178,6 +182,7 @@ interface MailRowProps {
   avatars: boolean
   picking: boolean
   showAccount: boolean
+  contextActive: boolean
   highlightRe: RegExp | null
   onSelect: (id: string) => void
   onCheck: (id: string, range: boolean) => void
@@ -191,6 +196,7 @@ const MailRow = memo(function MailRow({
   avatars,
   picking,
   showAccount,
+  contextActive,
   highlightRe,
   onSelect,
   onCheck,
@@ -198,10 +204,24 @@ const MailRow = memo(function MailRow({
   onStar,
   onContext,
 }: MailRowProps) {
-  const { mail: m, from, threadLen, isUnread, isStarred, isChecked, isOpen, isDeleting, hasAttachments, accountName } = item
+  const {
+    mail: m,
+    from,
+    threadLen,
+    isUnread,
+    isStarred,
+    isChecked,
+    isOpen,
+    isDeleting,
+    hasAttachments,
+    accountName,
+    accountColor,
+    riskVerdict,
+    labelItems,
+  } = item
   const check = (
     <span
-      className={`absolute flex items-center justify-center border-2 ${avatars ? '-inset-px rounded-full' : 'h-4 w-4 rounded'} ${
+      className={`absolute flex items-center justify-center border-2 transition-shadow ${avatars ? '-inset-px rounded-full' : 'h-4 w-4 rounded'} ${
         isChecked ? 'border-primary bg-primary text-on-primary' : `border-muted/60 bg-panel text-transparent ${picking ? '' : 'pick-idle'}`
       }`}
     >
@@ -209,7 +229,7 @@ const MailRow = memo(function MailRow({
     </span>
   )
   return (
-    <div inert={isDeleting} className={`row-exit ${isDeleting ? 'gone' : ''}`}>
+    <div inert={isDeleting} className={`row-exit px-1.5 py-0.5 ${isDeleting ? 'gone !py-0' : ''}`}>
       <div className="min-h-0 overflow-hidden">
         <div
           onClick={(e) => {
@@ -218,27 +238,30 @@ const MailRow = memo(function MailRow({
           }}
           onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && onFocus()}
           onContextMenu={(e) => onContext(e, item)}
-          className={`group flex cursor-pointer items-center pr-4 ${avatars ? 'gap-3 pl-4' : 'gap-1.5 pl-2'} ${
+          className={`group flex cursor-pointer items-center rounded-lg pr-3 transition-colors ${avatars ? 'gap-2.5 pl-2.5' : 'gap-1.5 pl-1.5'} ${
             isOpen || isChecked ? 'bg-accent-soft' : 'hover:bg-hover'
-          }`}
+          } ${contextActive ? 'ring-1 ring-inset ring-accent' : isChecked ? 'ring-1 ring-inset ring-accent/40' : ''}`}
           style={{ paddingBlock: 'var(--row-pad)' }}
         >
           <button
             role="checkbox"
             aria-checked={isChecked}
             aria-label={`选择 ${m.subject}`}
+            title={isChecked ? '取消勾选' : '勾选邮件'}
             onClick={(e) => {
               e.stopPropagation()
               onCheck(m.id, e.shiftKey)
             }}
             onDoubleClick={(e) => e.stopPropagation()}
-            className={`pick relative flex shrink-0 items-center justify-center ${avatars ? 'h-9 w-9 rounded-full' : 'h-6 w-5 self-start rounded'}`}
+            className={`pick relative flex shrink-0 items-center justify-center transition-shadow ${
+              avatars ? 'h-9 w-9 rounded-full hover:ring-2 hover:ring-accent/50' : 'h-6 w-5 self-start rounded'
+            }`}
           >
             {avatars ? <Avatar name={m.fromName} /> : isUnread && !picking && <span className="h-2 w-2 rounded-full bg-unread group-hover:invisible" />}
             {check}
           </button>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {isUnread && avatars && <span className="h-2 w-2 shrink-0 rounded-full bg-unread" />}
               <span title={from} className={`truncate ${isUnread ? 'font-bold' : ''}`}>
                 <Highlight text={from} regex={highlightRe} />
@@ -248,6 +271,14 @@ const MailRow = memo(function MailRow({
                   {threadLen}
                 </span>
               )}
+              {riskVerdict && (
+                <span
+                  title={riskVerdict === 'dangerous' ? '高风险钓鱼警告' : '存在安全风险'}
+                  className={`shrink-0 ${riskVerdict === 'dangerous' ? 'text-danger' : 'text-amber-500'}`}
+                >
+                  <ShieldAlert size={13} />
+                </span>
+              )}
               <span className="flex-1" />
               <span className="shrink-0 text-xs tabular-nums text-muted">{m.time}</span>
             </div>
@@ -255,7 +286,26 @@ const MailRow = memo(function MailRow({
               <div title={m.subject} className={`min-w-0 flex-1 truncate ${isUnread ? 'font-semibold' : 'text-muted'}`}>
                 <Highlight text={m.subject} regex={highlightRe} />
               </div>
-              {showAccount && accountName && <span className="max-w-20 shrink-0 truncate text-[11px] text-muted">{accountName}</span>}
+              {labelItems.length > 0 && (
+                <span className="flex shrink-0 items-center gap-1">
+                  {labelItems.slice(0, 2).map((l) => (
+                    <span
+                      key={l.id}
+                      title={l.name}
+                      className="inline-flex max-w-14 items-center gap-1 truncate rounded-full bg-hover px-1.5 py-0.5 text-[10px] font-medium text-ink/80"
+                    >
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: l.color }} />
+                      <span className="truncate">{l.name}</span>
+                    </span>
+                  ))}
+                </span>
+              )}
+              {showAccount && accountName && (
+                <span title={accountName} className="inline-flex max-w-20 shrink-0 items-center gap-1 truncate rounded-full bg-hover/80 px-1.5 py-0.5 text-[10px] text-muted">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: accountColor }} />
+                  <span className="truncate">{accountName}</span>
+                </span>
+              )}
               {hasAttachments && <Paperclip size={12} className="shrink-0 text-muted" />}
               <button
                 aria-label={isStarred ? '取消星标' : '加星标'}
@@ -303,6 +353,10 @@ export function MailList({ width }: { width: number }) {
   const accounts = useStore((s) => s.accounts)
   const accountId = useStore((s) => s.accountId)
   const folder = useStore((s) => s.folder)
+  const labels = useStore((s) => s.labels)
+  const activeLabelId = useStore((s) => s.activeLabelId)
+  const setActiveLabel = useStore((s) => s.setActiveLabel)
+  const toggleMailLabel = useStore((s) => s.toggleMailLabel)
   const filter = useStore((s) => s.filter)
   const query = useStore((s) => s.query)
   const onlyAttachments = useStore((s) => s.onlyAttachments)
@@ -346,7 +400,7 @@ export function MailList({ width }: { width: number }) {
 
   // 按字号与密度估算单行高度（固定高度区间，零 layout thrashing）
   const rowHeight = useMemo(() => {
-    const pad = density === 'compact' ? 12 : 24
+    const pad = density === 'compact' ? 16 : 28
     const lineH = Math.round(fontSize * 1.45)
     return Math.max(avatars ? 36 : 0, lineH * 2) + pad
   }, [density, fontSize, avatars])
@@ -355,6 +409,7 @@ export function MailList({ width }: { width: number }) {
   const { items, shownCount, unreadIds } = useMemo(() => {
     const s = useStore.getState()
     const acctMap = new Map<string, Account>(accounts.map((a) => [a.id, a]))
+    const labelMap = new Map<string, api.LabelItem>(labels.map((l) => [l.id, l]))
     const own = new Set(accounts.map((a) => a.address.toLowerCase()))
     const dayOf = (ts: number) =>
       ts >= bounds.today ? '今天' : ts >= bounds.yesterday ? '昨天' : ts >= bounds.weekStart ? '本周' : '更早'
@@ -377,6 +432,13 @@ export function MailList({ width }: { width: number }) {
         }
         for (const r of row) if (r.unread && !deleting.has(r.id)) unread.push(r.id)
       }
+      const acct = acctMap.get(m.accountId)
+      const verdict = row.some((x) => x.security?.verdict === 'dangerous')
+        ? 'dangerous'
+        : row.some((x) => x.security?.verdict === 'suspicious')
+          ? 'suspicious'
+          : undefined
+      const labelItems = (m.labels ?? []).map((id) => labelMap.get(id)).filter((x): x is api.LabelItem => !!x)
       flat.push({
         kind: 'mail',
         key: m.id,
@@ -389,12 +451,15 @@ export function MailList({ width }: { width: number }) {
         isOpen: row.some((x) => x.id === selectedId),
         isDeleting,
         hasAttachments: thread.some((x) => x.attachments.length > 0),
-        accountName: acctMap.get(m.accountId)?.name ?? '',
+        accountName: acct?.name ?? '',
+        accountColor: acct?.color ?? '#1e6fff',
+        riskVerdict: verdict,
+        labelItems,
       })
     }
     return { items: flat, shownCount: activeCount, unreadIds: unread }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, accounts, deleting, checked, selectedId, threadsOn, bounds])
+  }, [visible, accounts, labels, deleting, checked, selectedId, threadsOn, bounds])
 
   // 预计算每一项的累计偏移量（O(N) 一次扫描，滚动时二分查找 O(log N)）
   const { offsets, totalHeight } = useMemo(() => {
@@ -541,6 +606,20 @@ export function MailList({ width }: { width: number }) {
         </div>
       )}
 
+      {activeLabelId && (() => {
+        const curLabel = labels.find((l) => l.id === activeLabelId)
+        return curLabel ? (
+          <div className="flex items-center gap-2 border-b border-line bg-accent-soft/40 px-4 py-1.5 text-xs">
+            <span className="h-2 w-2 rounded-full" style={{ background: curLabel.color }} />
+            <span className="font-medium">标签：{curLabel.name}</span>
+            <span className="text-muted">（{shownCount} 封）</span>
+            <button onClick={() => setActiveLabel(null)} className="ml-auto rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink">
+              清除筛选
+            </button>
+          </div>
+        ) : null
+      })()}
+
       {searching && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-1.5 text-xs text-muted">
           <span className="min-w-0 flex-1 truncate">搜索“{query}”：{shownCount} 个结果</span>
@@ -598,6 +677,7 @@ export function MailList({ width }: { width: number }) {
               avatars={avatars}
               picking={picking}
               showAccount={showAccount}
+              contextActive={menu?.item.key === it.key}
               highlightRe={highlightRe}
               onSelect={select}
               onCheck={check}
@@ -682,6 +762,30 @@ export function MailList({ width }: { width: number }) {
             >
               <Inbox size={15} className="text-muted" /> 移到收件箱
             </button>
+          )}
+          {labels.length > 0 && (
+            <>
+              <div className="my-1 border-t border-line" />
+              <div className="px-2.5 py-1 text-[11px] text-muted">标签</div>
+              {labels.map((l) => {
+                const on = menu.item.mail.labels?.includes(l.id) ?? false
+                return (
+                  <button
+                    key={l.id}
+                    onClick={() => {
+                      void toggleMailLabel(menu.item.mail, l.id)
+                      setMenu(null)
+                    }}
+                    className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-xs hover:bg-hover"
+                  >
+                    <span className="flex h-3.5 w-3.5 items-center justify-center">
+                      {on ? <Check size={12} className="text-accent" /> : <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                  </button>
+                )
+              })}
+            </>
           )}
           <div className="my-1 border-t border-line" />
           <button

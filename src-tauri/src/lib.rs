@@ -3,6 +3,7 @@ mod files;
 mod mail;
 mod notice;
 mod rules;
+mod security;
 mod store;
 mod translate;
 
@@ -14,9 +15,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use store::{OutboxEntry, StorageStats, Store};
+use store::{FollowUpEntry, LabelItem, OutboxEntry, StorageStats, Store};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -429,8 +430,15 @@ async fn fetch_folder(app: AppHandle, account_id: String, folder: String, more: 
         store.apply_kept_unread(&account_id, &mut sync)?;
     }
     let mut changed = store.apply_sync(&account_id, &folder, &sync)?;
-    // 对增量拉到的收件箱新邮件自动运行本地分拣规则（首次冷拉历史邮件时不误触发，避免把历史全动一遍）
+    // 对增量拉到的收件箱新邮件自动运行本地分拣规则，并自动消解已收到回复的跟进提醒
     let mut muted_uids = vec![];
+    if folder == "inbox" && !sync.fresh.is_empty() {
+        if let Ok(resolved) = store.auto_resolve_replied_follow_ups(&account_id, &sync.fresh) {
+            if resolved > 0 {
+                let _ = app.emit("followups-changed", serde_json::json!({ "resolved": resolved }));
+            }
+        }
+    }
     if folder == "inbox" && had_local && more == 0 && !sync.fresh.is_empty() {
         let (_, affected, muted) = execute_rules(&app, &account_id, &sync.fresh).await;
         if affected > 0 {
@@ -852,11 +860,19 @@ fn remove_outbox(store: State<Store>, id: String) -> Result<(), String> {
     store.remove_outbox(&id)
 }
 
-/// 后台定时发送调度线程：每 10 秒扫描已到点的定时邮件，即使主窗口最小化在托盘也能准点发出
+/// 后台调度线程：每 10 秒同时扫描到期定时邮件与到期跟进提醒，应用最小化到托盘也能准点派发
 fn start_outbox_scheduler(app: AppHandle) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(10));
-        let due = match app.state::<Store>().list_due_scheduled(now_ms()) {
+        let now = now_ms();
+        // 1) 到期跟进提醒
+        if let Ok(due_fus) = app.state::<Store>().trigger_due_follow_ups(now) {
+            if !due_fus.is_empty() {
+                let _ = app.emit("followups-due", &due_fus);
+            }
+        }
+        // 2) 到期定时发送邮件
+        let due = match app.state::<Store>().list_due_scheduled(now) {
             Ok(v) if !v.is_empty() => v,
             _ => continue,
         };
@@ -888,6 +904,94 @@ fn start_outbox_scheduler(app: AppHandle) {
             let _ = app.emit("outbox-changed", serde_json::json!({ "sent": sent, "failed": failed }));
         }
     });
+}
+
+// ---------------------------------------------------------------- RFC 8058 一键退订 / 自定义标签 / 跟进提醒
+
+static UNSUB_HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .build()
+        .into()
+});
+
+#[tauri::command]
+async fn unsubscribe_one_click(url: String) -> Result<String, String> {
+    let valid = security::validate_one_click_url(&url)?;
+    let target = valid.to_string();
+    run(move || {
+        let res = UNSUB_HTTP
+            .post(&target)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .send("List-Unsubscribe=One-Click")
+            .map_err(|e| format!("退订请求失败：{e}"))?;
+        let code = res.status().as_u16();
+        if (200..300).contains(&code) {
+            Ok("已向发件方发送一键退订请求".into())
+        } else {
+            Err(format!("发件方返回状态码 {code}，建议改用浏览器打开退订页面"))
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+fn list_labels(store: State<Store>) -> Result<Vec<LabelItem>, String> {
+    store.list_labels()
+}
+
+#[tauri::command]
+fn upsert_label(store: State<Store>, id: String, name: String, color: String) -> Result<LabelItem, String> {
+    store.upsert_label(&id, &name, &color)
+}
+
+#[tauri::command]
+fn delete_label(store: State<Store>, id: String) -> Result<(), String> {
+    store.delete_label(&id)
+}
+
+#[tauri::command]
+fn set_mail_label(store: State<Store>, account_id: String, folder: String, uid: u32, label_id: String, on: bool) -> Result<(), String> {
+    store.set_mail_label(&account_id, &folder, uid, &label_id, on)
+}
+
+#[tauri::command]
+fn list_follow_ups(store: State<Store>) -> Result<Vec<FollowUpEntry>, String> {
+    store.list_follow_ups()
+}
+
+#[tauri::command]
+fn set_follow_up(
+    store: State<Store>,
+    account_id: String,
+    message_id: String,
+    folder: String,
+    uid: u32,
+    subject: String,
+    peer: String,
+    due_at: i64,
+) -> Result<FollowUpEntry, String> {
+    store.set_follow_up(&account_id, &message_id, &folder, uid, &subject, &peer, due_at)
+}
+
+#[tauri::command]
+fn update_follow_up_status(store: State<Store>, account_id: String, message_id: String, status: String) -> Result<(), String> {
+    store.update_follow_up_status(&account_id, &message_id, &status)
+}
+
+#[tauri::command]
+fn remove_follow_up(store: State<Store>, account_id: String, message_id: String) -> Result<(), String> {
+    store.remove_follow_up(&account_id, &message_id)
 }
 
 // ---------------------------------------------------------------- 本地自动分拣规则 & AI 摘要缓存
@@ -1172,6 +1276,15 @@ pub fn run_app() {
             retry_outbox,
             flush_outbox,
             remove_outbox,
+            unsubscribe_one_click,
+            list_labels,
+            upsert_label,
+            delete_label,
+            set_mail_label,
+            list_follow_ups,
+            set_follow_up,
+            update_follow_up_status,
+            remove_follow_up,
             load_rules,
             save_rules,
             apply_rules_now,
