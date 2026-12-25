@@ -83,8 +83,8 @@ function Tool({ icon: Icon, label, hint, onClick, danger }: { icon: ComponentTyp
   )
 }
 
-/** 阅读区能分出多少宽度给联系人栏：阅读区本身至少要剩下这么宽 */
-const PANEL_ROOM = 600
+/** 阅读区能分出多少宽度给联系人栏：扣掉 224px 联系人栏后，工具栏与正文仍至少保留 ~496px */
+const PANEL_ROOM = 720
 
 function useRoom() {
   const [el, setEl] = useState<HTMLElement | null>(null)
@@ -682,7 +682,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
     <main ref={box} className="flex min-w-0 flex-1 bg-panel">
       <div className="flex min-w-0 flex-1 flex-col">
         {reading && <FocusBar />}
-        <div role="toolbar" aria-label="邮件操作" className="relative flex h-12 shrink-0 items-center gap-0.5 border-b border-line px-3">
+        <div role="toolbar" aria-label="邮件操作" className="relative flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 gap-y-1 border-b border-line px-3 py-1.5">
           {isDraft ? (
             <Tool icon={Pencil} label="继续编辑" onClick={() => void compose('draft')} />
           ) : (
@@ -692,7 +692,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
               <Tool icon={Forward} label="转发" hint="F" onClick={() => void compose('forward')} />
             </>
           )}
-          <span className="mx-1 h-4 w-px bg-line" />
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
           <Tool icon={Trash2} label={many ? '删除会话' : deletesForever({ accounts }, picked) ? '永久删除' : '删除'} hint="Delete" danger onClick={() => remove(picked.id)} />
           {!isDraft && <Tool icon={MailPlus} label="标为未读" hint="U" onClick={() => markUnread(picked.id)} />}
           {picked.folder === 'inbox' && !cloud && <Tool icon={ShieldAlert} label="移到垃圾邮件" onClick={() => move(picked.id, 'junk')} />}
@@ -701,7 +701,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
           )}
           {!isDraft && (
             <>
-              <span className="mx-1 h-4 w-px bg-line" />
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
               <div className="relative">
                 <button
                   onClick={() => {
@@ -800,7 +800,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   </div>
                 )}
               </div>
-              <span className="mx-1 h-4 w-px bg-line" />
+              <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
               <Tool icon={Sparkles} label="AI 总结要点与待办" onClick={() => void summarizeMail(mail, thread)} />
               <div className="relative">
                 <button
@@ -861,7 +861,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
               </div>
             </>
           )}
-          <span className="flex-1" />
+          <span className="min-w-1 flex-1" />
           <Tool icon={Info} label={showMeta ? '隐藏技术信息' : '查看邮件头与技术信息'} onClick={() => setShowMeta((v) => !v)} />
           {!reading && !single && <Tool icon={Maximize2} label="专注阅读" hint="Ctrl+Shift+B，或在列表里双击邮件" onClick={() => setFocused(true)} />}
           {wide && !reading && <Tool icon={PanelRight} label={panelOn ? '收起联系人栏' : '显示联系人栏'} onClick={() => useSettings.getState().set({ contactPanel: !panelOn })} />}

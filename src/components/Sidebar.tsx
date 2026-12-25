@@ -124,63 +124,66 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   const write = () => sender && openCompose(buildCompose('new', sender, signatures[sender.id] ?? ''))
   if (collapsed) {
     const btn = (on: boolean) =>
-      `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft' : 'hover:bg-hover'}`
+      `relative flex h-8 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft' : 'hover:bg-hover'}`
     return (
-      <aside style={{ width }} className="side col-anim flex shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-3 transition-[width] duration-200">
-        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
+      <aside style={{ width }} className="side col-anim flex shrink-0 flex-col items-center overflow-hidden py-2 transition-[width] duration-200">
+        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="mb-1.5 flex h-9 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
           <PenSquare size={16} />
         </button>
-        {folders.map(({ kind, label, icon: Icon }) => (
-          <button key={kind} onClick={() => setFolder(kind)} title={label} aria-label={label} className={btn(!book && folder === kind)}>
-            <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={18} /></span>
-            {kind === 'inbox' && unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-unread" />}
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto overflow-x-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {folders.map(({ kind, label, icon: Icon }) => (
+            <button key={kind} onClick={() => setFolder(kind)} title={label} aria-label={label} className={btn(!book && folder === kind)}>
+              <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={16} /></span>
+              {kind === 'inbox' && unread > 0 && <span className="absolute right-2 top-1 h-1.5 w-1.5 rounded-full bg-unread" />}
+            </button>
+          ))}
+          <button onClick={openBook} title="通讯录" aria-label="通讯录" className={btn(book)}>
+            <Users size={16} />
           </button>
-        ))}
-        <button onClick={openBook} title="通讯录" aria-label="通讯录" className={btn(book)}>
-          <Users size={18} />
-        </button>
-        {openFollowUps > 0 && (
-          <button onClick={() => setFollowUpsOpen(true)} title={`待跟进（${openFollowUps} 项）`} aria-label="待跟进" className={btn(false)}>
-            <Unread count={dueFollowUps || openFollowUps}><AlarmClock size={18} /></Unread>
+          {openFollowUps > 0 && (
+            <button onClick={() => setFollowUpsOpen(true)} title={`待跟进（${openFollowUps} 项）`} aria-label="待跟进" className={btn(false)}>
+              <Unread count={dueFollowUps || openFollowUps}><AlarmClock size={16} /></Unread>
+            </button>
+          )}
+          {outboxCount > 0 && (
+            <button onClick={() => setOutboxOpen(true)} title={`待发箱与定时发送（${outboxCount} 封）`} aria-label="待发箱" className={btn(false)}>
+              <Unread count={outboxCount}><Clock size={16} /></Unread>
+            </button>
+          )}
+          <div className="my-1 h-px w-6 shrink-0 bg-line" />
+          {accounts.length > 1 && (
+            <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
+              <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={16} /></Unread>
+            </button>
+          )}
+          {accounts.map((a) => (
+            <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
+              <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={22} /></Unread>
+            </button>
+          ))}
+          <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
+            <Plus size={16} />
           </button>
-        )}
-        {outboxCount > 0 && (
-          <button onClick={() => setOutboxOpen(true)} title={`待发箱与定时发送（${outboxCount} 封）`} aria-label="待发箱" className={btn(false)}>
-            <Unread count={outboxCount}><Clock size={18} /></Unread>
+        </div>
+        <div className="mt-1 flex shrink-0 flex-col items-center gap-0.5 pt-1">
+          <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={`${btn(false)} text-muted hover:text-ink`}>
+            <span key={theme} className="theme-icon">{dark ? <Sun size={16} /> : <Moon size={16} />}</span>
           </button>
-        )}
-        <div className="my-1 h-px w-6 shrink-0 bg-line" />
-        {accounts.length > 1 && (
-          <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
-            <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={18} /></Unread>
+          <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={`${btn(false)} text-muted hover:text-ink`}>
+            <Settings size={16} />
           </button>
-        )}
-        {accounts.map((a) => (
-          <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
-            <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={28} /></Unread>
+          <button
+            onClick={(e) => {
+              e.stopPropagation()
+              toggleSidebar()
+            }}
+            title="展开导航栏（Ctrl+B）"
+            aria-label="展开导航栏"
+            className={`${btn(false)} text-muted hover:text-ink`}
+          >
+            <PanelLeftOpen size={16} />
           </button>
-        ))}
-        <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
-          <Plus size={18} />
-        </button>
-        <div className="flex-1" />
-        <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={`${btn(false)} text-muted hover:text-ink`}>
-          <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
-        </button>
-        <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={`${btn(false)} text-muted hover:text-ink`}>
-          <Settings size={17} />
-        </button>
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            toggleSidebar()
-          }}
-          title="展开导航栏（Ctrl+B）"
-          aria-label="展开导航栏"
-          className={`${btn(false)} text-muted hover:text-ink`}
-        >
-          <PanelLeftOpen size={17} />
-        </button>
+        </div>
       </aside>
     )
   }

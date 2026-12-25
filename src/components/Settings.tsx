@@ -674,7 +674,7 @@ export function SettingsDialog() {
             <>
               <h2 className="mb-2 text-xl font-bold">关于</h2>
               <p className="text-sm leading-7 text-muted">
-                Penguin Mail 0.5.2<br />
+                Penguin Mail 0.5.3<br />
                 基于 Tauri 2 + React，通过标准 IMAP / SMTP 或 Cloud Mail 接口收发邮件。<br />
                 QQ、163、126 邮箱使用授权码登录，Cloud Mail 使用网页版的登录密码。
               </p>
