@@ -152,10 +152,12 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
 @starting-style { .drawer { translate: -24px 0; } }
 .closing .drawer { translate: -24px 0; transition-duration: 150ms; }
 
-/* 工具栏图标按钮 */
-.icon-btn { display: flex; height: 2rem; width: 2rem; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 0.5rem; color: var(--muted); }
-.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.icon-btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+/* 工具栏图标按钮（放在 components 层，便于工具栏在窄容器下用 w-7 等 utility 类覆盖） */
+@layer components {
+  .icon-btn { display: flex; height: 2rem; width: 2rem; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 0.5rem; color: var(--muted); }
+  .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .icon-btn.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+}
 
 /* 列表头像（或未读点）：悬停时换成勾选框 */
 .pick-idle { opacity: 0; }

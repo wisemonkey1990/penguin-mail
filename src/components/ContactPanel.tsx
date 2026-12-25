@@ -5,7 +5,7 @@ import { useStore } from '../store'
 import type { Mail } from '../types'
 import { Avatar } from './Sidebar'
 
-const PANEL = 224
+const PANEL = 212
 const RECENT = 5
 
 /** 阅读区右侧：这个发件人是谁、最近往来、发过的附件。只用本机已有的数据 */

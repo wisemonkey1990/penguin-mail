@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Penguin Mail",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "identifier": "app.penguinmail.desktop",
   "build": {
     "frontendDist": "../dist",

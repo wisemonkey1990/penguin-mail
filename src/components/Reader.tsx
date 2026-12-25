@@ -74,17 +74,17 @@ function FocusBar() {
   )
 }
 
-/** 工具栏图标按钮，名称和快捷键在悬停提示里 */
+/** 工具栏图标按钮，名称和快捷键在悬停提示里；阅读区偏窄时自动收紧为 28px 宽以保持单行不重叠 */
 function Tool({ icon: Icon, label, hint, onClick, danger }: { icon: ComponentType<{ size?: number }>; label: string; hint?: string; onClick: () => void; danger?: boolean }) {
   return (
-    <button onClick={onClick} title={hint ? `${label}（${hint}）` : label} aria-label={label} className={`icon-btn ${danger ? 'danger' : ''}`}>
-      <Icon size={17} />
+    <button onClick={onClick} title={hint ? `${label}（${hint}）` : label} aria-label={label} className={`icon-btn w-7 @[480px]:w-8 ${danger ? 'danger' : ''}`}>
+      <Icon size={16} />
     </button>
   )
 }
 
-/** 阅读区能分出多少宽度给联系人栏：扣掉 224px 联系人栏后，工具栏与正文仍至少保留 ~496px */
-const PANEL_ROOM = 720
+/** 阅读区能分出多少宽度给联系人栏：扣掉 212px 联系人栏后，阅读区仍至少保留 388px（足以单行容纳紧凑工具栏） */
+const PANEL_ROOM = 600
 
 function useRoom() {
   const [el, setEl] = useState<HTMLElement | null>(null)
@@ -680,9 +680,9 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
 
   return (
     <main ref={box} className="flex min-w-0 flex-1 bg-panel">
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="@container flex min-w-0 flex-1 flex-col">
         {reading && <FocusBar />}
-        <div role="toolbar" aria-label="邮件操作" className="relative flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 gap-y-1 border-b border-line px-3 py-1.5">
+        <div role="toolbar" aria-label="邮件操作" className="relative flex min-h-12 shrink-0 flex-wrap items-center gap-0 gap-y-1 border-b border-line px-2 py-1.5 @[480px]:gap-0.5 @[480px]:px-3">
           {isDraft ? (
             <Tool icon={Pencil} label="继续编辑" onClick={() => void compose('draft')} />
           ) : (
@@ -692,7 +692,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
               <Tool icon={Forward} label="转发" hint="F" onClick={() => void compose('forward')} />
             </>
           )}
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
+          <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-line @[500px]:block" />
           <Tool icon={Trash2} label={many ? '删除会话' : deletesForever({ accounts }, picked) ? '永久删除' : '删除'} hint="Delete" danger onClick={() => remove(picked.id)} />
           {!isDraft && <Tool icon={MailPlus} label="标为未读" hint="U" onClick={() => markUnread(picked.id)} />}
           {picked.folder === 'inbox' && !cloud && <Tool icon={ShieldAlert} label="移到垃圾邮件" onClick={() => move(picked.id, 'junk')} />}
@@ -701,7 +701,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
           )}
           {!isDraft && (
             <>
-              <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
+              <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-line @[500px]:block" />
               <div className="relative">
                 <button
                   onClick={() => {
@@ -711,9 +711,9 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   }}
                   title="贴标签"
                   aria-label="贴标签"
-                  className="icon-btn"
+                  className="icon-btn w-7 @[480px]:w-8"
                 >
-                  <Tag size={17} />
+                  <Tag size={16} />
                 </button>
                 {labelOpen && (
                   <div className="float-in absolute right-0 top-full z-20 mt-1 w-52 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-2 shadow-2xl">
@@ -767,9 +767,9 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   }}
                   title="设跟进提醒 / 等回复追踪"
                   aria-label="跟进提醒"
-                  className={`icon-btn ${activeFollowUp?.status === 'due' ? 'text-danger' : activeFollowUp?.status === 'open' ? 'text-accent' : ''}`}
+                  className={`icon-btn w-7 @[480px]:w-8 ${activeFollowUp?.status === 'due' ? 'text-danger' : activeFollowUp?.status === 'open' ? 'text-accent' : ''}`}
                 >
-                  <AlarmClock size={17} />
+                  <AlarmClock size={16} />
                 </button>
                 {followOpen && (
                   <div className="float-in absolute right-0 top-full z-20 mt-1 w-48 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-1.5 shadow-2xl">
@@ -800,7 +800,7 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   </div>
                 )}
               </div>
-              <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
+              <span className="mx-0.5 hidden h-4 w-px shrink-0 bg-line @[500px]:block" />
               <Tool icon={Sparkles} label="AI 总结要点与待办" onClick={() => void summarizeMail(mail, thread)} />
               <div className="relative">
                 <button
@@ -812,9 +812,9 @@ export function Reader({ reading, single }: { reading: boolean; single: boolean 
                   disabled={aiDrafting}
                   title="AI 帮写回复"
                   aria-label="AI 帮写回复"
-                  className="icon-btn disabled:opacity-40"
+                  className="icon-btn w-7 @[480px]:w-8 disabled:opacity-40"
                 >
-                  {aiDrafting ? <Loader2 size={17} className="animate-spin text-accent" /> : <Wand2 size={17} />}
+                  {aiDrafting ? <Loader2 size={16} className="animate-spin text-accent" /> : <Wand2 size={16} />}
                 </button>
                 {aiReplyOpen && (
                   <div className="float-in absolute right-0 top-full z-20 mt-1 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel p-2 shadow-2xl">
