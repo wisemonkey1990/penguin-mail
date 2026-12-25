@@ -1,4 +1,4 @@
-import { AlarmClock, Clock, FileText, Inbox, Layers, Menu, Moon, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users, X } from 'lucide-react'
+import { AlarmClock, Clock, FileText, Inbox, Layers, Moon, PanelLeftClose, PanelLeftOpen, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users, X } from 'lucide-react'
 import { useMemo, useState, type ComponentType, type ReactNode } from 'react'
 import { buildCompose } from '../compose'
 import { useContacts } from '../contacts'
@@ -127,23 +127,7 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
       `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft' : 'hover:bg-hover'}`
     return (
       <aside style={{ width }} className="side col-anim flex shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-3 transition-[width] duration-200">
-        <button onClick={toggleSidebar} title="展开导航栏（Ctrl+B）" aria-label="展开导航栏" className={btn(false)}>
-          <Menu size={18} />
-        </button>
-        {accounts.length > 1 && (
-          <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
-            <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={18} /></Unread>
-          </button>
-        )}
-        {accounts.map((a) => (
-          <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
-            <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={28} /></Unread>
-          </button>
-        ))}
-        <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
-          <Plus size={18} />
-        </button>
-        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="my-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
+        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="mb-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
           <PenSquare size={16} />
         </button>
         {folders.map(({ kind, label, icon: Icon }) => (
@@ -165,12 +149,37 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
             <Unread count={outboxCount}><Clock size={18} /></Unread>
           </button>
         )}
+        <div className="my-1 h-px w-6 shrink-0 bg-line" />
+        {accounts.length > 1 && (
+          <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
+            <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={18} /></Unread>
+          </button>
+        )}
+        {accounts.map((a) => (
+          <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
+            <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={28} /></Unread>
+          </button>
+        ))}
+        <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
+          <Plus size={18} />
+        </button>
         <div className="flex-1" />
-        <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={btn(false)}>
+        <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={`${btn(false)} text-muted hover:text-ink`}>
           <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
         </button>
-        <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={btn(false)}>
+        <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={`${btn(false)} text-muted hover:text-ink`}>
           <Settings size={17} />
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            toggleSidebar()
+          }}
+          title="展开导航栏（Ctrl+B）"
+          aria-label="展开导航栏"
+          className={`${btn(false)} text-muted hover:text-ink`}
+        >
+          <PanelLeftOpen size={17} />
         </button>
       </aside>
     )
@@ -179,18 +188,6 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   return (
     <aside style={{ width }} className="side col-anim relative isolate flex shrink-0 overflow-hidden transition-[width] duration-200">
       <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden whitespace-nowrap p-3">
-      {/* 与收起状态下的按钮在同一位置 */}
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          toggleSidebar()
-        }}
-        title="收起导航栏（Ctrl+B）"
-        aria-label="收起导航栏"
-        className="-ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center self-start rounded-lg hover:bg-hover"
-      >
-        <Menu size={18} />
-      </button>
       <button
         onClick={write}
         disabled={!sender}
@@ -337,16 +334,32 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
         </div>
       </div>
 
-      <div className="flex gap-1">
+      <div className="flex items-center gap-1">
         <button
           onClick={switchTheme}
           title={dark ? '切换到浅色' : '切换到深色'}
-          className="rounded-lg p-2 text-muted hover:bg-hover"
+          aria-label="切换明暗主题"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-ink"
         >
           <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
         </button>
-        <button onClick={() => setSettings(true)} className="flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-muted hover:bg-hover">
-          <Settings size={17} /> 设置
+        <button
+          onClick={() => setSettings(true)}
+          className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-muted hover:bg-hover hover:text-ink"
+        >
+          <Settings size={17} className="shrink-0" />
+          <span className="truncate">设置</span>
+        </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            toggleSidebar()
+          }}
+          title="收起导航栏（Ctrl+B）"
+          aria-label="收起导航栏"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-ink"
+        >
+          <PanelLeftClose size={17} />
         </button>
       </div>
       </div>
