@@ -11,13 +11,12 @@ import {
   RefreshCw,
   Reply,
   ReplyAll,
-  Search,
   ShieldAlert,
   Star,
   Trash2,
   X,
 } from 'lucide-react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import * as api from '../api'
 import { buildCompose, type ComposeMode } from '../compose'
@@ -43,6 +42,15 @@ const tabs: { key: Filter; label: string }[] = [
   { key: 'unread', label: '未读' },
   { key: 'read', label: '已读' },
 ]
+
+const folderName: Record<FolderKind, string> = {
+  inbox: '收件箱',
+  starred: '星标邮件',
+  drafts: '草稿箱',
+  sent: '已发送',
+  junk: '垃圾邮件',
+  trash: '已删除',
+}
 
 const emptyText: Record<FolderKind, string> = {
   inbox: '收件箱空空如也',
@@ -88,19 +96,18 @@ function BatchBar({ total }: { total: number }) {
   const allStarred = picked.length > 0 && picked.every((m) => m.starred)
   const all = checked.size >= total
   const every = (...f: FolderKind[]) => picked.length > 0 && picked.every((m) => f.includes(m.folder))
-  const btn = 'rounded-lg p-1.5 text-muted hover:bg-hover hover:text-ink'
-  const act = (label: string, icon: React.ReactNode, run: () => void, cls = btn) => (
-    <button onClick={run} title={label} aria-label={label} className={cls}>
+  const act = (label: string, icon: React.ReactNode, run: () => void, cls = '') => (
+    <button onClick={run} title={label} aria-label={label} className={`flat ${cls}`}>
       {icon}
     </button>
   )
   return (
-    <div role="toolbar" aria-label="批量操作" className="fade-in @container flex h-8 items-center gap-0.5 border-b border-line px-3">
+    <div role="toolbar" aria-label="批量操作" className="raise fade-in @container mx-0.5 mb-[15px] flex h-9 flex-none items-center gap-0.5 rounded-full px-2">
       {act('取消选择（Esc）', <X size={16} />, clearChecked)}
-      <span className="ml-1 hidden truncate text-sm font-medium tabular-nums @[260px]:inline"><Morph text={`已选 ${ids.length} 封`} /></span>
-      <span className="ml-1 truncate text-sm font-medium tabular-nums @[260px]:hidden">{ids.length}</span>
+      <span className="ml-1 hidden truncate text-[13px] font-medium tabular-nums @[260px]:inline"><Morph text={`已选 ${ids.length} 封`} /></span>
+      <span className="ml-1 truncate text-[13px] font-medium tabular-nums @[260px]:hidden">{ids.length}</span>
       {!all && (
-        <button onClick={checkAll} title="全选（Ctrl+A）" className="ml-1 shrink-0 rounded px-1.5 py-0.5 text-xs text-accent hover:bg-accent-soft">
+        <button onClick={checkAll} title="全选（Ctrl+A）" className="ml-1 shrink-0 rounded-lg px-1.5 py-0.5 text-xs font-medium text-accent hover:bg-hover">
           全选
         </button>
       )}
@@ -109,7 +116,7 @@ function BatchBar({ total }: { total: number }) {
       {act(allStarred ? '取消星标' : '加星标', <Star size={16} fill={allStarred ? 'currentColor' : 'none'} />, () => setFlags(ids, 'flagged', !allStarred))}
       {every('inbox') && !picked.some((m) => accounts.find((a) => a.id === m.accountId)?.cloud) && act('移到垃圾邮件', <ShieldAlert size={16} />, () => move(ids, 'junk'))}
       {every('junk', 'trash') && act('移到收件箱', <Inbox size={16} />, () => move(ids, 'inbox'))}
-      {act(picked.every((m) => deletesForever({ accounts }, m)) ? '永久删除（Delete）' : '删除（Delete）', <Trash2 size={16} />, () => remove(ids), 'rounded-lg p-1.5 text-muted hover:bg-danger/10 hover:text-danger')}
+      {act(picked.every((m) => deletesForever({ accounts }, m)) ? '永久删除（Delete）' : '删除（Delete）', <Trash2 size={16} />, () => remove(ids), 'warn')}
     </div>
   )
 }
@@ -166,7 +173,7 @@ function Highlight({ text, regex }: { text: string; regex: RegExp | null }) {
     <>
       {parts.map((part, i) =>
         i % 2 ? (
-          <mark key={i} className="rounded bg-accent-soft px-0.5 text-accent">
+          <mark key={i} className="rounded bg-[color-mix(in_oklab,var(--acc)_30%,transparent)] text-inherit">
             {part}
           </mark>
         ) : (
@@ -179,6 +186,8 @@ function Highlight({ text, regex }: { text: string; regex: RegExp | null }) {
 
 interface MailRowProps {
   item: RowModel
+  height: number
+  compact: boolean
   avatars: boolean
   picking: boolean
   showAccount: boolean
@@ -193,6 +202,8 @@ interface MailRowProps {
 
 const MailRow = memo(function MailRow({
   item,
+  height,
+  compact,
   avatars,
   picking,
   showAccount,
@@ -220,16 +231,13 @@ const MailRow = memo(function MailRow({
     labelItems,
   } = item
   const check = (
-    <span
-      className={`absolute flex items-center justify-center border-2 transition-shadow ${avatars ? '-inset-px rounded-full' : 'h-4 w-4 rounded'} ${
-        isChecked ? 'border-primary bg-primary text-on-primary' : `border-muted/60 bg-panel text-transparent ${picking ? '' : 'pick-idle'}`
-      }`}
-    >
-      <Check size={avatars ? 18 : 12} strokeWidth={3} />
+    <span className={`tick ${isChecked ? 'yes' : picking ? '' : 'pick-idle'}`}>
+      <Check size={avatars ? 17 : 11} strokeWidth={3.2} />
     </span>
   )
+  const state = `${avatars ? 'pic' : ''} ${isUnread ? 'unread' : ''} ${isOpen ? 'on' : ''} ${isChecked ? 'picked' : ''} ${contextActive ? 'menu-open' : ''}`
   return (
-    <div inert={isDeleting} className={`row-exit px-1.5 py-0.5 ${isDeleting ? 'gone !py-0' : ''}`}>
+    <div inert={isDeleting} className={`row-exit ${isDeleting ? 'gone' : ''}`}>
       <div className="min-h-0 overflow-hidden">
         <div
           onClick={(e) => {
@@ -238,10 +246,8 @@ const MailRow = memo(function MailRow({
           }}
           onDoubleClick={(e) => !e.ctrlKey && !e.shiftKey && onFocus()}
           onContextMenu={(e) => onContext(e, item)}
-          className={`group flex cursor-pointer items-center rounded-lg pr-3 transition-colors ${avatars ? 'gap-2.5 pl-2.5' : 'gap-1.5 pl-1.5'} ${
-            isOpen || isChecked ? 'bg-accent-soft' : 'hover:bg-hover'
-          } ${contextActive ? 'ring-1 ring-inset ring-accent' : isChecked ? 'ring-1 ring-inset ring-accent/40' : ''}`}
-          style={{ paddingBlock: 'var(--row-pad)' }}
+          className={`row group cursor-pointer ${state}`}
+          style={{ height }}
         >
           <button
             role="checkbox"
@@ -253,71 +259,58 @@ const MailRow = memo(function MailRow({
               onCheck(m.id, e.shiftKey)
             }}
             onDoubleClick={(e) => e.stopPropagation()}
-            className={`pick relative flex shrink-0 items-center justify-center transition-shadow ${
-              avatars ? 'h-9 w-9 rounded-full hover:ring-2 hover:ring-accent/50' : 'h-6 w-5 self-start rounded'
-            }`}
+            className="pick"
           >
-            {avatars ? <Avatar name={m.fromName} /> : isUnread && !picking && <span className="h-2 w-2 rounded-full bg-unread group-hover:invisible" />}
+            {avatars ? <Avatar name={m.fromName} /> : isUnread && !picking && <span className="dot" />}
             {check}
           </button>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              {isUnread && avatars && <span className="h-2 w-2 shrink-0 rounded-full bg-unread" />}
-              <span title={from} className={`truncate ${isUnread ? 'font-bold' : ''}`}>
+            <div className="l1">
+              {isUnread && avatars && <span className="dot" />}
+              <span title={from} className="truncate">
                 <Highlight text={from} regex={highlightRe} />
               </span>
-              {threadLen > 1 && (
-                <span title={`${threadLen} 封往来邮件`} className="shrink-0 rounded bg-hover px-1.5 text-xs tabular-nums text-muted">
-                  {threadLen}
-                </span>
-              )}
+              {threadLen > 1 && <span title={`${threadLen} 封往来邮件`} className="cnt">{threadLen}</span>}
               {riskVerdict && (
-                <span
-                  title={riskVerdict === 'dangerous' ? '高风险钓鱼警告' : '存在安全风险'}
-                  className={`shrink-0 ${riskVerdict === 'dangerous' ? 'text-danger' : 'text-amber-500'}`}
-                >
+                <span title={riskVerdict === 'dangerous' ? '高风险钓鱼警告' : '存在安全风险'} className={`shrink-0 ${riskVerdict === 'dangerous' ? 'text-danger' : 'text-accent'}`}>
                   <ShieldAlert size={13} />
                 </span>
               )}
-              <span className="flex-1" />
-              <span className="shrink-0 text-xs tabular-nums text-muted">{m.time}</span>
+              <time className="mo">{m.time}</time>
             </div>
-            <div className="flex items-center gap-1.5">
-              <div title={m.subject} className={`min-w-0 flex-1 truncate ${isUnread ? 'font-semibold' : 'text-muted'}`}>
+            <div className="l2">
+              <div title={m.subject} className="min-w-0 flex-1 truncate">
                 <Highlight text={m.subject} regex={highlightRe} />
               </div>
-              {labelItems.length > 0 && (
-                <span className="flex shrink-0 items-center gap-1">
-                  {labelItems.slice(0, 2).map((l) => (
-                    <span
-                      key={l.id}
-                      title={l.name}
-                      className="inline-flex max-w-14 items-center gap-1 truncate rounded-full bg-hover px-1.5 py-0.5 text-[10px] font-medium text-ink/80"
-                    >
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: l.color }} />
-                      <span className="truncate">{l.name}</span>
-                    </span>
-                  ))}
+              {labelItems.slice(0, 2).map((l) => (
+                <span key={l.id} title={l.name} className="tag">
+                  <span className="bead !h-1.5 !w-1.5" style={{ background: l.color }} />
+                  <span className="truncate">{l.name}</span>
                 </span>
-              )}
+              ))}
               {showAccount && accountName && (
-                <span title={accountName} className="inline-flex max-w-20 shrink-0 items-center gap-1 truncate rounded-full bg-hover/80 px-1.5 py-0.5 text-[10px] text-muted">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: accountColor }} />
+                <span title={accountName} className="tag">
+                  <span className="bead !h-1.5 !w-1.5" style={{ background: accountColor }} />
                   <span className="truncate">{accountName}</span>
                 </span>
               )}
-              {hasAttachments && <Paperclip size={12} className="shrink-0 text-muted" />}
+              {hasAttachments && <Paperclip size={13} className="shrink-0 text-muted" />}
               <button
                 aria-label={isStarred ? '取消星标' : '加星标'}
                 onClick={(e) => {
                   e.stopPropagation()
                   onStar(m.id)
                 }}
-                className={`shrink-0 ${isStarred ? 'text-amber-400' : 'hidden text-muted group-hover:block'}`}
+                className={`shrink-0 ${isStarred ? 'starred text-primary' : 'hidden text-muted group-hover:block'}`}
               >
-                <Star size={14} fill={isStarred ? 'currentColor' : 'none'} />
+                <Star size={13} fill={isStarred ? 'currentColor' : 'none'} />
               </button>
             </div>
+            {!compact && (
+              <div className="l3 truncate">
+                <Highlight text={m.preview || ' '} regex={highlightRe} />
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -340,12 +333,34 @@ const dayBounds = () => {
 
 /** 虚拟滚动：只渲染可视窗口 ±8 项，列表加载 5000 封邮件也保持恒定 20+ DOM 节点 */
 const OVERSCAN = 8
-const DAY_HEIGHT = 28
+const DAY_HEIGHT = 34
+
+/**
+ * 打开的那封邮件底下的“键”。换一封时滑过去；列表自己变了（新邮件、筛选）就直接就位，不乱飞
+ */
+function SlidingCard({ y, height, id }: { y: number | undefined; height: number; id: string | null }) {
+  const ref = useRef<HTMLElement>(null)
+  const last = useRef<{ id: string | null; y: number }>({ id: null, y: 0 })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || y === undefined) {
+      last.current.id = null
+      return
+    }
+    const from = last.current
+    const slide = from.id !== null && from.id !== id && Math.abs(y - from.y) < 900
+    el.style.transition = slide ? '' : 'none'
+    el.style.transform = `translateY(${y}px)`
+    el.style.height = `${height}px`
+    last.current = { id, y }
+  }, [y, height, id])
+  return <i ref={ref} hidden={y === undefined} aria-hidden="true" className="card" />
+}
 
 export function MailList({ width }: { width: number }) {
   const threadsOn = useSettings((v) => v.threads)
   const avatars = useSettings((v) => v.avatars)
-  const density = useSettings((v) => v.density)
+  const compact = useSettings((v) => v.density === 'compact')
   const fontSize = useSettings((v) => v.fontSize)
 
   const visible = useStore(useShallow(selectVisible))
@@ -365,13 +380,13 @@ export function MailList({ width }: { width: number }) {
   const checked = useStore((s) => s.checked)
   const syncing = useStore((s) => s.syncing)
   const lastSync = useStore((s) => s.lastSync)
+  const mails = useStore((s) => s.mails)
   const loadingMore = useStore((s) => s.loadingMore)
   const serverSearching = useStore((s) => s.serverSearching)
   const sync = useStore((s) => s.sync)
   const loadMore = useStore((s) => s.loadMore)
   const searchOnServer = useStore((s) => s.searchOnServer)
   const setFilter = useStore((s) => s.setFilter)
-  const setQuery = useStore((s) => s.setQuery)
   const setOnlyAttachments = useStore((s) => s.setOnlyAttachments)
   const setFlags = useStore((s) => s.setFlags)
   const select = useStore((s) => s.select)
@@ -400,10 +415,9 @@ export function MailList({ width }: { width: number }) {
 
   // 按字号与密度估算单行高度（固定高度区间，零 layout thrashing）
   const rowHeight = useMemo(() => {
-    const pad = density === 'compact' ? 16 : 28
-    const lineH = Math.round(fontSize * 1.45)
-    return Math.max(avatars ? 36 : 0, lineH * 2) + pad
-  }, [density, fontSize, avatars])
+    const k = fontSize / 14
+    return compact ? Math.round(41 * k) + 16 : Math.round(59 * k) + 27
+  }, [compact, fontSize])
 
   // 一次 useMemo 预计算全量扁平视图模型（含日期分组头），彻底消除 render 内变量突变和 O(N^2) 查询
   const { items, shownCount, unreadIds } = useMemo(() => {
@@ -474,6 +488,23 @@ export function MailList({ width }: { width: number }) {
     return { offsets: arr, totalHeight: y }
   }, [items, rowHeight])
 
+  const openAt = useMemo(() => {
+    const i = items.findIndex((it) => it.kind === 'mail' && it.isOpen && !it.isDeleting)
+    return i < 0 ? undefined : offsets[i]
+  }, [items, offsets])
+
+  // 顶上的大数字：收件箱里是未读数，别处是封数
+  const label = labels.find((l) => l.id === activeLabelId)
+  const inbox = folder === 'inbox' && !searching && !label
+  const unreadTotal = useMemo(
+    () => mails.filter((m) => m.folder === 'inbox' && m.unread && !deleting.has(m.id) && (accountId === ALL_ACCOUNTS || m.accountId === accountId)).length,
+    [mails, deleting, accountId],
+  )
+  const total = inbox ? unreadTotal : shownCount
+  const big = total > 999 ? '999+' : `${total}${!inbox && !searching && more ? '+' : ''}`
+  const unit = searching ? '个结果' : inbox ? '封未读' : '封邮件'
+  const place = searching ? '搜索' : label ? label.name : folderName[folder]
+
   // 监测可视容器高度
   useEffect(() => {
     const el = scrollRef.current
@@ -525,12 +556,16 @@ export function MailList({ width }: { width: number }) {
   const handleFocus = useCallback(() => setFocused(true), [setFocused])
   const handleContext = useCallback((e: React.MouseEvent, item: RowModel) => {
     e.preventDefault()
-    const menuW = 188
-    const menuH = 260
-    const x = Math.min(e.clientX, window.innerWidth - menuW - 8)
-    const y = Math.min(e.clientY, window.innerHeight - menuH - 8)
-    setMenu({ x: Math.max(8, x), y: Math.max(8, y), item })
+    setMenu({ x: e.clientX, y: e.clientY, item })
   }, [])
+  // 量出菜单实际大小再定位，标签多时也不会伸出窗口
+  const menuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = menuRef.current
+    if (!el || !menu) return
+    el.style.left = `${Math.max(8, Math.min(menu.x, window.innerWidth - el.offsetWidth - 10))}px`
+    el.style.top = `${Math.max(8, Math.min(menu.y, window.innerHeight - el.offsetHeight - 10))}px`
+  }, [menu])
 
   const composeFromMenu = async (mode: ComposeMode, m: Mail) => {
     setMenu(null)
@@ -543,91 +578,60 @@ export function MailList({ width }: { width: number }) {
   }
 
   return (
-    <section style={{ width }} className="flex shrink-0 flex-col border-r border-line bg-panel">
-      <div className="flex items-center gap-1 p-3">
-        <button
-          onClick={() => void sync()}
-          title={lastSync ? `上次同步 ${lastSync}（F5 刷新）` : '立即同步（F5）'}
-          className="rounded-lg p-2 text-muted hover:bg-hover"
-        >
-          <RefreshCw size={16} className={syncing ? 'animate-spin' : ''} />
-        </button>
-        <label
-          title="支持操作符：from:发件人 subject:主题 is:unread is:starred has:attachment folder:sent"
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-hover px-3 py-2 text-muted"
-        >
-          <Search size={16} className="shrink-0" />
-          <input
-            id="search-box"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索邮件（/），支持 from: is:unread"
-            className="selectable w-full min-w-0 bg-transparent text-ink outline-none placeholder:text-muted"
-          />
-          {query && (
-            <button onClick={() => setQuery('')} aria-label="清空搜索" className="shrink-0 rounded p-0.5 hover:bg-panel hover:text-ink">
-              <X size={14} />
-            </button>
-          )}
-        </label>
+    <section style={{ width }} className="list">
+      <div className="lh">
+        <div key={big} data-len={big.length} className="num">{big}</div>
+        <div className="ti">
+          <b>{unit}</b>
+          <span title={place}>{place}</span>
+        </div>
+        <div className="cap">
+          <button onClick={() => void sync()} title={lastSync ? `上次同步 ${lastSync}（F5 刷新）` : '立即同步（F5）'} aria-label="立即同步">
+            <RefreshCw size={15} className={syncing ? 'animate-spin' : ''} />
+          </button>
+          <button onClick={() => setOnlyAttachments(!onlyAttachments)} title={onlyAttachments ? '显示全部邮件' : '只看有附件的'} aria-label="有附件" aria-pressed={onlyAttachments} data-on={onlyAttachments}>
+            <Paperclip size={15} />
+          </button>
+          <button
+            onClick={() => setFlags(unreadIds, 'seen', true)}
+            disabled={!unreadIds.length}
+            title={unreadIds.length ? `把当前列表的 ${unreadIds.length} 封未读标为已读` : '当前列表没有未读'}
+            aria-label="全部标为已读"
+          >
+            <CheckCheck size={16} />
+          </button>
+        </div>
       </div>
 
       {picking ? <BatchBar total={shownCount} /> : (
-        <div className="flex h-8 items-center gap-4 whitespace-nowrap border-b border-line px-4">
+        <div role="group" aria-label="筛选" className="seg mx-0.5 mb-[15px]" style={{ '--n': tabs.length, '--i': tabs.findIndex((t) => t.key === filter) } as CSSProperties}>
+          <i aria-hidden="true" />
           {tabs.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setFilter(t.key)}
-              className={`h-8 border-b-2 ${
-                filter === t.key ? 'border-accent font-medium text-accent' : 'border-transparent text-muted'
-              }`}
-            >
+            <button key={t.key} onClick={() => setFilter(t.key)} aria-pressed={filter === t.key}>
               {t.label}
             </button>
           ))}
-          {unreadIds.length > 0 && (
-            <button
-              onClick={() => setFlags(unreadIds, 'seen', true)}
-              title={`把当前列表的 ${unreadIds.length} 封未读标为已读`}
-              aria-label="全部标为已读"
-              className="ml-auto rounded-lg p-1 text-muted hover:bg-hover hover:text-ink"
-            >
-              <CheckCheck size={16} />
-            </button>
-          )}
-          <button
-            onClick={() => setOnlyAttachments(!onlyAttachments)}
-            className={`${unreadIds.length ? '-ml-2' : 'ml-auto'} flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-              onlyAttachments ? 'bg-primary text-on-primary' : 'bg-hover text-muted'
-            }`}
-          >
-            <Paperclip size={11} /> 有附件
+        </div>
+      )}
+
+      {label && !searching && (
+        <div className="-mt-1 mb-2.5 flex flex-none items-center gap-2 px-3.5 text-xs text-muted">
+          <span className="bead" style={{ background: label.color }} />
+          <span className="min-w-0 truncate">标签：{label.name}</span>
+          <button onClick={() => setActiveLabel(null)} className="ml-auto shrink-0 rounded-lg px-1.5 py-0.5 font-medium text-accent hover:bg-hover">
+            清除筛选
           </button>
         </div>
       )}
 
-      {activeLabelId && (() => {
-        const curLabel = labels.find((l) => l.id === activeLabelId)
-        return curLabel ? (
-          <div className="flex items-center gap-2 border-b border-line bg-accent-soft/40 px-4 py-1.5 text-xs">
-            <span className="h-2 w-2 rounded-full" style={{ background: curLabel.color }} />
-            <span className="font-medium">标签：{curLabel.name}</span>
-            <span className="text-muted">（{shownCount} 封）</span>
-            <button onClick={() => setActiveLabel(null)} className="ml-auto rounded px-1.5 py-0.5 text-muted hover:bg-hover hover:text-ink">
-              清除筛选
-            </button>
-          </div>
-        ) : null
-      })()}
-
       {searching && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-4 py-1.5 text-xs text-muted">
+        <div className="-mt-1 mb-2.5 flex flex-none flex-wrap items-center gap-x-2 gap-y-1 px-3.5 text-xs text-muted">
           <span className="min-w-0 flex-1 truncate">搜索“{query}”：{shownCount} 个结果</span>
           {api.isTauri && hasImapAccount && (
             <button
               onClick={() => void searchOnServer()}
               disabled={serverSearching}
-              className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
+              className="flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-0.5 font-medium text-accent hover:bg-hover disabled:opacity-50"
             >
               {serverSearching ? <Loader2 size={12} className="animate-spin" /> : <CloudDownload size={12} />}
               {serverSearching ? '正在服务器搜索…' : '在服务器搜更早邮件'}
@@ -636,44 +640,48 @@ export function MailList({ width }: { width: number }) {
         </div>
       )}
 
+      <div className="well box">
       <div
         ref={scrollRef}
         onScroll={(e) => {
           if (menu) setMenu(null)
           if (virtualized) setViewport((v) => ({ ...v, top: e.currentTarget.scrollTop }))
         }}
-        className="flex-1 overflow-y-auto"
+        className="sc"
       >
         {shownCount === 0 && syncing && (
           <div>
             {Array.from({ length: 7 }).map((_, i) => (
-              <div key={i} className="flex animate-pulse gap-3 border-b border-line px-4 py-3">
-                <div className="h-9 w-9 rounded-full bg-hover" />
-                <div className="flex-1 space-y-2">
-                  <div className="h-3 w-1/3 rounded bg-hover" />
-                  <div className="h-3 w-2/3 rounded bg-hover" />
-                  <div className="h-3 w-full rounded bg-hover" />
+              <div key={i} className="flex animate-pulse px-6 py-4">
+                <div className="flex-1 space-y-2.5">
+                  <div className="h-2.5 w-1/3 rounded-full bg-hover" />
+                  <div className="h-2.5 w-2/3 rounded-full bg-hover" />
+                  <div className="h-2.5 w-full rounded-full bg-hover" />
                 </div>
               </div>
             ))}
           </div>
         )}
         {shownCount === 0 && !syncing && (
-          <div className="mt-20 px-4 text-center text-muted">
+          <div className="mt-14 px-4 text-center text-muted">
             <EmptyScene />
             <div className="mt-3 font-medium text-ink">{searching ? '没有找到匹配的邮件' : emptyText[folder]}</div>
           </div>
         )}
+        <div className="relative">
+        <SlidingCard y={openAt} height={rowHeight} id={selectedId} />
         {padTop > 0 && <div style={{ height: padTop }} aria-hidden="true" />}
         {items.slice(startIdx, endIdx).map((it) =>
           it.kind === 'day' ? (
-            <div key={it.key} className="day px-4 pb-1 pt-3 text-xs text-muted">
+            <div key={it.key} className="day">
               {it.label}
             </div>
           ) : (
             <MailRow
               key={it.key}
               item={it}
+              height={rowHeight}
+              compact={compact}
               avatars={avatars}
               picking={picking}
               showAccount={showAccount}
@@ -688,36 +696,38 @@ export function MailList({ width }: { width: number }) {
           ),
         )}
         {padBottom > 0 && <div style={{ height: padBottom }} aria-hidden="true" />}
+        </div>
         {more && !searching && shownCount > 0 && (
           <button
             onClick={() => void loadMore()}
             disabled={loadingMore}
-            className="no-press flex w-full items-center justify-center gap-2 py-4 text-sm text-accent hover:bg-hover disabled:text-muted"
+            className="mx-auto mt-3 flex items-center justify-center gap-2 rounded-full px-4 py-1.5 text-[13px] font-medium text-accent hover:bg-hover disabled:text-muted"
           >
             {loadingMore ? <><Loader2 size={14} className="animate-spin" /> 正在加载…</> : '加载更早的邮件'}
           </button>
         )}
       </div>
+      </div>
 
       {menu && (
         <div
+          ref={menuRef}
           role="menu"
-          style={{ left: menu.x, top: menu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="float-in fixed z-30 w-44 rounded-xl border border-line bg-panel p-1 text-sm shadow-xl"
+          className="menu float-in fixed z-30 max-h-[calc(100vh-16px)] w-44 overflow-y-auto"
         >
           {menu.item.mail.folder !== 'drafts' && (
             <>
-              <button onClick={() => void composeFromMenu('reply', menu.item.mail)} className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover">
-                <Reply size={15} className="text-muted" /> 回复
+              <button onClick={() => void composeFromMenu('reply', menu.item.mail)} className="menu-item">
+                <Reply size={15} /> 回复
               </button>
-              <button onClick={() => void composeFromMenu('replyAll', menu.item.mail)} className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover">
-                <ReplyAll size={15} className="text-muted" /> 全部回复
+              <button onClick={() => void composeFromMenu('replyAll', menu.item.mail)} className="menu-item">
+                <ReplyAll size={15} /> 全部回复
               </button>
-              <button onClick={() => void composeFromMenu('forward', menu.item.mail)} className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover">
-                <Forward size={15} className="text-muted" /> 转发
+              <button onClick={() => void composeFromMenu('forward', menu.item.mail)} className="menu-item">
+                <Forward size={15} /> 转发
               </button>
-              <div className="my-1 border-t border-line" />
+              <div className="menu-line" />
             </>
           )}
           <button
@@ -726,9 +736,9 @@ export function MailList({ width }: { width: number }) {
               setFlags(expandRows(s, [menu.item.mail.id]), 'seen', menu.item.isUnread)
               setMenu(null)
             }}
-            className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+            className="menu-item"
           >
-            {menu.item.isUnread ? <MailOpen size={15} className="text-muted" /> : <MailPlus size={15} className="text-muted" />}
+            {menu.item.isUnread ? <MailOpen size={15} /> : <MailPlus size={15} />}
             {menu.item.isUnread ? '标为已读' : '标为未读'}
           </button>
           <button
@@ -736,9 +746,9 @@ export function MailList({ width }: { width: number }) {
               toggleStar(menu.item.mail.id)
               setMenu(null)
             }}
-            className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+            className="menu-item"
           >
-            <Star size={15} className="text-muted" fill={menu.item.isStarred ? 'currentColor' : 'none'} />
+            <Star size={15} fill={menu.item.isStarred ? 'currentColor' : 'none'} />
             {menu.item.isStarred ? '取消星标' : '加星标'}
           </button>
           {menu.item.mail.folder === 'inbox' && !accounts.find((a) => a.id === menu.item.mail.accountId)?.cloud && (
@@ -747,9 +757,9 @@ export function MailList({ width }: { width: number }) {
                 move(menu.item.mail.id, 'junk')
                 setMenu(null)
               }}
-              className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              className="menu-item"
             >
-              <ShieldAlert size={15} className="text-muted" /> 移到垃圾邮件
+              <ShieldAlert size={15} /> 移到垃圾邮件
             </button>
           )}
           {(menu.item.mail.folder === 'junk' || menu.item.mail.folder === 'trash') && (
@@ -758,15 +768,15 @@ export function MailList({ width }: { width: number }) {
                 move(menu.item.mail.id, 'inbox')
                 setMenu(null)
               }}
-              className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover"
+              className="menu-item"
             >
-              <Inbox size={15} className="text-muted" /> 移到收件箱
+              <Inbox size={15} /> 移到收件箱
             </button>
           )}
           {labels.length > 0 && (
             <>
-              <div className="my-1 border-t border-line" />
-              <div className="px-2.5 py-1 text-[11px] text-muted">标签</div>
+              <div className="menu-line" />
+              <div className="menu-head">标签</div>
               {labels.map((l) => {
                 const on = menu.item.mail.labels?.includes(l.id) ?? false
                 return (
@@ -776,10 +786,10 @@ export function MailList({ width }: { width: number }) {
                       void toggleMailLabel(menu.item.mail, l.id)
                       setMenu(null)
                     }}
-                    className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-xs hover:bg-hover"
+                    className="menu-item"
                   >
                     <span className="flex h-3.5 w-3.5 items-center justify-center">
-                      {on ? <Check size={12} className="text-accent" /> : <span className="h-2 w-2 rounded-full" style={{ background: l.color }} />}
+                      {on ? <Check size={12} className="text-accent" /> : <span className="bead" style={{ background: l.color }} />}
                     </span>
                     <span className="min-w-0 flex-1 truncate">{l.name}</span>
                   </button>
@@ -787,13 +797,13 @@ export function MailList({ width }: { width: number }) {
               })}
             </>
           )}
-          <div className="my-1 border-t border-line" />
+          <div className="menu-line" />
           <button
             onClick={() => {
               remove(menu.item.mail.id)
               setMenu(null)
             }}
-            className="no-press flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-danger hover:bg-danger/10"
+            className="menu-item !text-danger hover:!bg-danger/10 [&>svg]:!text-danger"
           >
             <Trash2 size={15} /> {deletesForever({ accounts }, menu.item.mail) ? '永久删除' : '删除'}
           </button>

@@ -382,6 +382,9 @@ export const showWindow = () => invoke<void>('show_window')
 export const getAutostart = () => invoke<boolean>('get_autostart')
 export const setAutostart = (on: boolean) => invoke<void>('set_autostart', { on })
 export const toggleFullscreen = () => invoke<void>('toggle_fullscreen')
+/** 自绘标题栏的按钮；返回操作后窗口是否最大化 */
+export const windowAction = (action: 'minimize' | 'maximize' | 'close' | 'state'): Promise<boolean> =>
+  isTauri ? invoke<boolean>('window_action', { action }).then((v) => v === true, () => false) : Promise.resolve(false)
 
 // ---------------------------------------------------------------- 通讯录
 

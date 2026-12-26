@@ -1,11 +1,36 @@
 import { ImageOff, Moon, Sun } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { openLink } from '../links'
-import { useSettings } from '../settings'
+import { useDark, useSettings } from '../settings'
 import { useStore } from '../store'
 
 /** 去掉邮件 HTML 里的 meta refresh，防止定时跳转 */
 const stripMetaRefresh = (raw: string) => raw.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
+
+/**
+ * 邮件自己有没有排版底色。没有底色的（多半是人写的信）直接印在信纸上；
+ * 有底色的、以及深色界面里自己指定了文字颜色的，垫一张白纸才看得清
+ */
+function needsPaper(html: string, dark: boolean) {
+  if (/\sbgcolor\s*=/i.test(html)) return true
+  for (const m of html.matchAll(/background(?:-color|-image)?\s*:\s*([^;"'}]+)/gi)) {
+    if (!/^(transparent|none|inherit|initial|unset|0(?:px|%)?\b)/i.test(m[1].trim())) return true
+  }
+  return dark && /(?:^|[\s;"'{])color\s*[:=]\s*["']?\s*(?!inherit|initial|unset|currentcolor)/i.test(html)
+}
+
+/** 当前配色里的几种颜色，交给 iframe 用（它读不到外层的变量） */
+function inkColors() {
+  const probe = document.createElement('span')
+  document.body.append(probe)
+  const read = (v: string) => {
+    probe.style.color = `var(${v})`
+    return getComputedStyle(probe).color
+  }
+  const out = { ink: read('--ink'), link: read('--at'), quote: read('--ink2') }
+  probe.remove()
+  return out
+}
 
 /**
  * 在沙箱 iframe 中渲染 HTML 邮件：
@@ -37,9 +62,11 @@ export function HtmlBody({
   /** 鼠标停在链接上时显示真实地址 */
   const [hover, setHover] = useState('')
   const autoLoad = useSettings((s) => s.loadRemoteImages)
-  const theme = useSettings((s) => s.theme)
-  const isDarkApp = theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  const darkRender = isDarkApp && invertDark
+  const isDarkApp = useDark()
+  const palette = useSettings((s) => (isDarkApp ? s.paletteDark : s.palette))
+  const fontSize = useSettings((s) => s.fontSize)
+  const paper = useMemo(() => needsPaper(html, isDarkApp), [html, isDarkApp])
+  const darkRender = isDarkApp && paper && invertDark
   const remote = autoLoad || allowedFor === mailId
   const setRemote = (on: boolean) => setAllowedFor(on ? mailId : null)
 
@@ -51,19 +78,26 @@ export function HtmlBody({
   const doc = useMemo(() => {
     const img = remote ? 'data: cid: https: http:' : `data: cid: ${own}`
     const safeHtml = stripMetaRefresh(html)
+    const { ink, link, quote } = inkColors()
+    const face = '"Geist","Noto Sans SC","Microsoft YaHei UI",sans-serif'
+    const base = paper ? `font:14px/1.7 ${face};color:#1f2329` : `font:${fontSize + 2}px/1.85 ${face};color:${ink};background:transparent`
     const darkCss = darkRender
       ? 'html{filter:invert(0.9) hue-rotate(180deg);background:#fff} img,picture,video,svg{filter:invert(1) hue-rotate(180deg)}'
-      : ''
+      : paper
+        ? 'a{color:#9c3d07}'
+        : `a{color:${link}} blockquote{color:${quote}!important;border-color:currentColor!important}`
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${img}; style-src 'unsafe-inline'; font-src data:;">
 <base target="_blank">
 <style>
-  html,body{margin:0;padding:0;font:14px/1.7 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#1b2430;word-break:break-word}
-  img{max-width:100%;height:auto} table{max-width:100%} a{color:#1e6fff}
+  html,body{margin:0;padding:0;${base};word-break:break-word}
+  img{max-width:100%;height:auto} table{max-width:100%}
   ${darkCss}
 </style></head><body>${safeHtml}</body></html>`
-  }, [html, remote, own, darkRender])
+    // palette 不直接用到，但换配色后 inkColors 会变
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [html, remote, own, darkRender, paper, palette, isDarkApp, fontSize])
 
   const fit = useCallback(() => {
     const d = frame.current?.contentDocument
@@ -155,10 +189,10 @@ export function HtmlBody({
 
   return (
     <div>
-      {(hasRemote && !remote) || isDarkApp ? (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      {(hasRemote && !remote) || (isDarkApp && paper) ? (
+        <div className="mb-4 flex flex-wrap items-center gap-2.5">
           {hasRemote && !remote && (
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-accent-soft px-3 py-2 text-sm">
+            <div className="dent flex min-w-0 flex-1 items-center gap-2.5 rounded-full py-2 pl-4 pr-4 text-[13px]">
               <ImageOff size={15} className="shrink-0 text-accent" />
               <span className="min-w-0 flex-1 truncate">为保护隐私，已拦截邮件中的远程图片</span>
               <button onClick={() => setRemote(true)} className="shrink-0 font-medium text-accent hover:underline">
@@ -166,11 +200,11 @@ export function HtmlBody({
               </button>
             </div>
           )}
-          {isDarkApp && (
+          {isDarkApp && paper && (
             <button
               onClick={() => setInvertDark((v) => !v)}
               title={darkRender ? '还原发件人原始浅色底' : '深色护眼适配（仅调整正文底色）'}
-              className="ml-auto flex shrink-0 items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1.5 text-xs text-muted hover:text-ink"
+              className="btn btn-sm ml-auto"
             >
               {darkRender ? <Sun size={13} /> : <Moon size={13} />}
               {darkRender ? '原色显示' : '深色阅读'}
@@ -178,6 +212,7 @@ export function HtmlBody({
           )}
         </div>
       ) : null}
+      <div className={paper ? `paper ${darkRender ? '!bg-[#1a1d24]' : ''}` : 'max-w-[720px]'}>
       <iframe
         ref={frame}
         title="邮件正文"
@@ -185,11 +220,13 @@ export function HtmlBody({
         referrerPolicy="no-referrer"
         srcDoc={doc}
         onLoad={onLoad}
-        style={{ height }}
-        className={`w-full rounded-lg border-0 ${darkRender ? 'bg-[#1a1d24]' : 'bg-white'}`}
+        // 深色界面里透明的 iframe 会被浏览器垫上白底，除非两边的 color-scheme 一致
+        style={{ height, colorScheme: 'normal' }}
+        className="block w-full border-0 bg-transparent"
       />
+      </div>
       {/^(https?:|mailto:|\/\/)/i.test(hover) && (
-        <div className="pointer-events-none fixed bottom-2 right-3 z-10 max-w-[60vw] truncate rounded-md border border-line bg-panel px-2.5 py-1 text-xs text-muted shadow-sm">
+        <div className="float pointer-events-none fixed bottom-2 right-3 z-10 max-w-[60vw] truncate rounded-full px-3.5 py-1 text-xs text-muted">
           {hover}
         </div>
       )}

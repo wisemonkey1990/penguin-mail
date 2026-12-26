@@ -68,7 +68,7 @@ export default function Notice() {
     void invoke('notice_read', { ids: items.map((m) => m.id) })
     close()
   }
-  const icon = 'rounded-md p-1.5 text-muted hover:bg-hover hover:text-ink'
+  const icon = 'flat !p-1.5'
 
   return (
     <div ref={box} className="p-4">
@@ -76,7 +76,7 @@ export default function Notice() {
         role="alert"
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
-        className={`notice-card ${state} overflow-hidden rounded-xl border border-line bg-panel text-sm text-ink`}
+        className={`notice-card ${state} rounded-[22px] p-1 text-sm text-ink`}
       >
         <div className="flex items-center gap-1 pl-4 pr-2 pt-2">
           <span className="min-w-0 flex-1 truncate text-xs text-muted">{one ? `新邮件 · ${items[0].account}` : `${items.length} 封新邮件`}</span>
@@ -89,7 +89,7 @@ export default function Notice() {
         </div>
         <div className="p-1.5 pt-0.5">
           {rows.map((m) => (
-            <button key={m.id} onClick={() => open(m.id)} className="no-press flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left hover:bg-hover">
+            <button key={m.id} onClick={() => open(m.id)} className="flex w-full items-start gap-3 rounded-[16px] px-2.5 py-2 text-left hover:bg-hover">
               <Avatar name={m.from} size={one ? 38 : 30} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
@@ -102,7 +102,7 @@ export default function Notice() {
             </button>
           ))}
           {items.length > MAX_ROWS && (
-            <button onClick={() => open(null)} className="no-press w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-accent hover:bg-hover">
+            <button onClick={() => open(null)} className="w-full rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-accent hover:bg-hover">
               还有 {items.length - MAX_ROWS} 封，打开收件箱
             </button>
           )}

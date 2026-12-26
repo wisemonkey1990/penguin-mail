@@ -25,9 +25,10 @@ import { buildCompose } from '../compose'
 import { useContacts } from '../contacts'
 import { usePresence } from '../presence'
 import { playScene } from '../scene'
-import { useSettings, useSettingsTab } from '../settings'
+import { useDark, useSettings, useSettingsTab } from '../settings'
 import { findMail, selectHasTrash, threadMails, useStore } from '../store'
 import { ALL_ACCOUNTS, type FolderKind } from '../types'
+import { Scrim } from './Scrim'
 
 type IconComp = ComponentType<{ size?: number }>
 
@@ -44,7 +45,7 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
   const accounts = useStore((s) => s.accounts)
   const accountId = useStore((s) => s.accountId)
   const hasTrash = useStore(selectHasTrash)
-  const theme = useSettings((s) => s.theme)
+  const dark = useDark()
 
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
@@ -58,7 +59,6 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
     const s = useStore.getState()
     const st = useSettings.getState()
     const sender = accounts.find((a) => a.id === accountId) ?? accounts[0]
-    const dark = theme === 'dark'
     const list: Command[] = [
       {
         id: 'compose',
@@ -211,7 +211,7 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
       },
     )
     return list
-  }, [accounts, accountId, hasTrash, theme])
+  }, [accounts, accountId, hasTrash, dark])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -226,18 +226,15 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
   }
 
   return (
-    <div
-      onClick={onClose}
-      className={`fade fixed inset-0 z-30 flex items-start justify-center bg-black/45 px-4 pt-[14vh] backdrop-blur-sm ${closing ? 'closing' : ''}`}
-    >
+    <Scrim closing={closing} onClose={onClose} className="z-30 !items-start !pt-[14vh]">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="快捷命令"
         onClick={(e) => e.stopPropagation()}
-        className="pop flex max-h-[60vh] w-[520px] max-w-full flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
+        className="pop float relative flex max-h-[60vh] w-[540px] max-w-full flex-col gap-3 rounded-[28px] p-4"
       >
-        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3 text-muted">
+        <div className="dent flex h-11 flex-none items-center gap-3 rounded-[22px] pl-4 pr-3 text-muted">
           <Search size={16} className="shrink-0" />
           <input
             ref={inputRef}
@@ -264,9 +261,9 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
             placeholder="输入命令、文件夹或账号名…"
             className="selectable min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-muted"
           />
-          <kbd className="rounded bg-hover px-1.5 py-0.5 text-[11px]">Esc</kbd>
+          <kbd className="text-[11px]">Esc</kbd>
         </div>
-        <div className="overflow-y-auto p-1.5">
+        <div className="overflow-y-auto">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-sm text-muted">没有匹配的命令</div>
           ) : (
@@ -277,20 +274,18 @@ function CommandPaletteDialog({ closing, onClose }: { closing: boolean; onClose:
                   key={c.id}
                   onMouseEnter={() => setActive(i)}
                   onClick={() => exec(c)}
-                  className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${
-                    i === active ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-hover'
-                  }`}
+                  className={`menu-item !gap-3 !py-2 !text-sm ${i === active ? '!bg-hover font-medium' : ''}`}
                 >
-                  <span className="shrink-0 opacity-80"><Icon size={16} /></span>
+                  <span className={`shrink-0 ${i === active ? 'text-primary' : 'text-muted'}`}><Icon size={16} /></span>
                   <span className="min-w-0 flex-1 truncate">{c.label}</span>
-                  {c.hint && <span className="shrink-0 text-xs text-muted">{c.hint}</span>}
+                  {c.hint && <span className="mo shrink-0 text-xs font-normal text-muted">{c.hint}</span>}
                 </button>
               )
             })
           )}
         </div>
       </div>
-    </div>
+    </Scrim>
   )
 }
 

@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react'
 import { create } from 'zustand'
 import { useSettings } from './settings'
 
-export const SIDEBAR = { min: 180, max: 360, default: 256, rail: 60 }
-export const LIST = { min: 260, max: 600, default: 384 }
-const READER_MIN = 360
-/** 浮动面板的右边距和边框占掉的宽度（单栏时没有） */
-const GUTTER = 10
+export const SIDEBAR = { min: 180, max: 320, default: 216, rail: 74 }
+export const LIST = { min: 260, max: 560, default: 352 }
+/** 包括阅读区四周的留白 */
+const READER_MIN = 400
 /** 窄于此宽度时导航栏自动收成图标栏，展开时浮在内容上方 */
 const COMPACT = 960
 /** 窄于此宽度时列表和正文不再并排，一次只显示一个 */
@@ -48,19 +47,18 @@ export function useLayout(reading: boolean) {
   }, [])
 
   const single = win < SINGLE
-  const room = single ? win : win - GUTTER
   const rail = s.sidebarCollapsed || win < COMPACT
   const listNeeds = reading ? 0 : LIST.min
-  const sidebar = rail ? SIDEBAR.rail : clamp(s.sidebarWidth, SIDEBAR.min, Math.min(SIDEBAR.max, room - READER_MIN - listNeeds))
+  const sidebar = rail ? SIDEBAR.rail : clamp(s.sidebarWidth, SIDEBAR.min, Math.min(SIDEBAR.max, win - READER_MIN - listNeeds))
   // 专注阅读时列表只是不可见，仍保持原宽度，返回时滚动位置不丢
-  const list = single ? win - sidebar : clamp(s.listWidth, LIST.min, Math.min(LIST.max, room - READER_MIN - sidebar))
+  const list = single ? win - sidebar : clamp(s.listWidth, LIST.min, Math.min(LIST.max, win - READER_MIN - sidebar))
 
   return {
     single,
     rail,
     sidebar,
     list,
-    sidebarMax: Math.min(SIDEBAR.max, room - READER_MIN - list),
-    listMax: Math.min(LIST.max, room - READER_MIN - sidebar),
+    sidebarMax: Math.min(SIDEBAR.max, win - READER_MIN - list),
+    listMax: Math.min(LIST.max, win - READER_MIN - sidebar),
   }
 }

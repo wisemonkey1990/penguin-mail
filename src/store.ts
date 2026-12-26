@@ -378,10 +378,7 @@ export const useStore = create<State>((set, get) => ({
   toast: null,
 
   init: async () => {
-    bindContactsNotice(
-      (msg) => get().showToast(msg),
-      (msg) => set({ error: msg }),
-    )
+    bindContactsNotice((msg) => get().showToast(msg))
     if (!api.isTauri) return
     const list = (await api.listAccounts()).map(toAccount)
     set({ accounts: list, accountId: list[0]?.id ?? '', addAccountOpen: list.length === 0 })

@@ -184,11 +184,11 @@ function Camp({ courier, run }: { courier?: SceneKind; run?: number }) {
 export function SidebarScene() {
   const { kind, run, mounted, shown } = useScene()
   const el = useRef<HTMLDivElement>(null)
-  // 按文件夹列表和设置行之间的空位决定大小；实在放不下就压在文字后面并调淡
+  // 按导航栏内容和底部按钮之间的空位决定大小；实在放不下就压在文字后面并调淡
   const [room, setRoom] = useState(150)
   useLayoutEffect(() => {
     const box = el.current?.getBoundingClientRect()
-    const last = el.current?.parentElement?.querySelector('nav button:last-child')?.getBoundingClientRect()
+    const last = el.current?.parentElement?.querySelector('.side-scroll > :last-child')?.getBoundingClientRect()
     if (box && last) setRoom(box.bottom - last.bottom - 4)
   }, [mounted, run])
   if (!mounted) return null
@@ -198,7 +198,7 @@ export function SidebarScene() {
       ref={el}
       data-kind={kind}
       style={{ height: crowded ? 120 : Math.min(150, room) }}
-      className={`scene scene-side pointer-events-none absolute inset-x-0 bottom-[54px] ${shown ? 'shown' : ''} ${crowded ? 'opacity-35' : ''}`}
+      className={`scene scene-side pointer-events-none absolute inset-x-0 bottom-[46px] ${shown ? 'shown' : ''} ${crowded ? 'opacity-35' : ''}`}
     >
       <Camp courier={kind} run={run} />
     </div>

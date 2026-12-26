@@ -1,11 +1,12 @@
 import { Bell, Filter, HardDrive, Info, Keyboard, Languages, Loader2, PenLine, Play, Plus, Shield, Palette, Trash2, Users, X } from 'lucide-react'
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react'
 import * as api from '../api'
-import { useSettings, useSettingsTab, type Density, type SettingsTab, type ThemeMode } from '../settings'
+import { useDark, useSettings, useSettingsTab, type Density, type SettingsTab, type ThemeMode } from '../settings'
 import { usePresence } from '../presence'
 import { useStore } from '../store'
 import { useTemplates } from '../templates'
-import { themes } from '../themes'
+import { paletteId, palettes } from '../themes'
+import { Scrim } from './Scrim'
 import { Avatar } from './Sidebar'
 import { TranslateSettings } from './Translate'
 
@@ -24,10 +25,10 @@ const tabs: { key: SettingsTab; label: string; icon: ComponentType<{ size?: numb
 const shortcuts: [string, string][] = [
   ['Ctrl+K', '打开快捷命令面板'],
   ['C', '写新邮件'],
-  ['R', '回复当前邮件'],
-  ['Shift + R', '全部回复'],
+  ['R', '回复：光标进到正文下面的回复框'],
+  ['Shift+R', '全部回复'],
   ['F', '转发'],
-  ['Ctrl+Enter', '发送正在写的邮件'],
+  ['Ctrl+Enter', '发送正在写的邮件或回复'],
   ['Delete', '删除当前或已勾选的邮件'],
   ['Ctrl+Z', '撤销刚才的删除、移动或发送'],
   ['Ctrl+单击', '勾选一封邮件'],
@@ -63,22 +64,19 @@ function Switch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className={`no-press relative h-6 w-11 shrink-0 rounded-full ${on ? 'bg-primary' : 'bg-line'}`}
+      className={`switch ${on ? 'on' : ''}`}
     >
-      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-[left] duration-150 ${on ? 'left-5.5' : 'left-0.5'}`} />
+      <span />
     </button>
   )
 }
 
 function Segmented<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
-    <div className="flex rounded-lg bg-hover p-0.5">
+    <div className="seg" style={{ '--n': options.length, '--i': options.findIndex(([v]) => v === value) } as CSSProperties}>
+      <i aria-hidden="true" />
       {options.map(([v, label]) => (
-        <button
-          key={v}
-          onClick={() => onChange(v)}
-          className={`rounded-md px-3 py-1 text-sm ${value === v ? 'bg-panel font-medium text-accent shadow-sm' : 'text-muted'}`}
-        >
+        <button key={v} onClick={() => onChange(v)} aria-pressed={value === v}>
           {label}
         </button>
       ))}
@@ -92,27 +90,32 @@ function testNotice() {
   api.notifyMail([item], useSettings.getState().notifySound).catch((e) => useStore.getState().showToast(`弹出通知失败：${e}`))
 }
 
-/** 每张小样左半是浅色、右半是深色 */
-function PalettePicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+/** 浅色、深色各选一套。点哪颗就马上换成哪颗；跟随系统时，另一组留到切换后再用 */
+function PalettePicker() {
+  const st = useSettings()
+  const dark = useDark()
+  const pick = (id: string, forDark: boolean) =>
+    st.set({ [forDark ? 'paletteDark' : 'palette']: id, ...(st.theme === 'system' ? {} : { theme: forDark ? 'dark' : 'light' }) })
   return (
-    <div role="radiogroup" aria-label="配色方案" className="mb-4 grid grid-cols-[repeat(auto-fill,minmax(108px,1fr))] gap-3">
-      {themes.map((t) => (
-        <button key={t.id} role="radio" aria-checked={value === t.id} onClick={() => onChange(t.id)} className="no-press text-center">
-          <span className={`flex h-14 overflow-hidden rounded-lg ring-2 ring-offset-2 ring-offset-panel ${value === t.id ? 'ring-accent' : 'ring-transparent'}`}>
-            {[t.light, t.dark].map((c, i) => (
-              <span key={i} className="flex flex-1 gap-1 py-1 pl-1 pr-0" style={{ background: c.bg }}>
-                <span className="mt-0.5 h-2 w-3 shrink-0 rounded-sm" style={{ background: c.primary }} />
-                <span className="flex flex-1 flex-col gap-1.5 rounded-l p-1" style={{ background: c.panel }}>
-                  <span className="h-2.5 rounded-sm" style={{ background: c['accent-soft'] }} />
-                  <span className="h-1 w-4/5 rounded-full" style={{ background: c.text }} />
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: c.unread }} />
-                </span>
-              </span>
-            ))}
-          </span>
-          <span className={`mt-1.5 block text-xs ${value === t.id ? 'font-semibold' : 'text-muted'}`}>{t.name}</span>
-        </button>
-      ))}
+    <div className="well mb-2 flex flex-wrap gap-x-10 gap-y-4 rounded-[24px] px-6 py-5">
+      {[false, true].map((forDark) => {
+        const chosen = paletteId(forDark ? st.paletteDark : st.palette, forDark)
+        return (
+          <div key={String(forDark)}>
+            <div className="mb-3 text-xs text-muted">{forDark ? '深色时用' : '浅色时用'}</div>
+            <div role="radiogroup" aria-label={forDark ? '深色配色' : '浅色配色'} className="flex gap-4">
+              {palettes.filter((p) => p.dark === forDark).map((p) => (
+                <button key={p.id} role="radio" aria-checked={chosen === p.id} onClick={() => pick(p.id, forDark)} className="group flex flex-col items-center gap-2 text-xs">
+                  <span className={`grid h-12 w-12 place-items-center rounded-full ${chosen === p.id ? 'raise' : ''}`}>
+                    <span className="h-9 w-9 rounded-full" style={{ background: p.swatch, boxShadow: 'inset 1px 1.5px 2px rgb(255 255 255/.55), 0 0 0 1px rgb(0 0 0/.1), 1px 2px 4px rgb(0 0 0/.22)' }} />
+                  </span>
+                  <span className={chosen === p.id ? `font-semibold ${dark === forDark ? 'text-accent' : ''}` : 'text-muted group-hover:text-ink'}>{p.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -217,12 +220,12 @@ function RulesSection() {
   return (
     <>
       <div className="mb-2 flex items-center gap-2">
-        <h2 className="flex-1 text-xl font-bold">收件规则</h2>
+        <h2 className="flex-1 text-xl font-semibold">收件规则</h2>
         {rules.length > 0 && (
           <button
             onClick={() => void runNow()}
             disabled={applying}
-            className="flex items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-xs font-medium hover:bg-accent-soft hover:text-accent disabled:opacity-40"
+            className="btn btn-sm mr-10"
           >
             {applying ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
             立即整理收件箱
@@ -233,19 +236,20 @@ function RulesSection() {
         新邮件同步到收件箱时自动执行，命中静音的邮件不会弹出桌面通知；规则独立保存，清理缓存不丢失。
       </p>
 
-      <div className="rounded-xl border border-line bg-bg/40 p-3.5">
-        <div className="mb-2.5 text-xs font-semibold">新建自动分拣规则</div>
+      <div className="raise rounded-[22px] p-4">
+        <div className="mb-3 text-[13px] font-semibold">新建自动分拣规则</div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1.35fr]">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="规则名（可选）"
-            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+            className="field field-sm selectable"
           />
           <select
             value={field}
             onChange={(e) => setField(e.target.value as api.MatchField)}
-            className="rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+            aria-label="匹配条件"
+            className="field field-sm"
           >
             {Object.entries(FIELD_LABEL).map(([k, v]) => (
               <option key={k} value={k}>
@@ -258,7 +262,7 @@ function RulesSection() {
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder="关键词，如 github.com / 发票"
-              className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+              className="field field-sm selectable"
             />
           ) : (
             <div className="flex items-center px-2 text-xs text-muted">邮件包含任意附件即命中</div>
@@ -266,18 +270,19 @@ function RulesSection() {
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
           <label className="flex cursor-pointer items-center gap-1.5">
-            <input type="checkbox" checked={mute} onChange={(e) => setMute(e.target.checked)} className="accent-[var(--accent)]" /> 静音通知
+            <input type="checkbox" checked={mute} onChange={(e) => setMute(e.target.checked)} className="tick-box" /> 静音通知
           </label>
           <label className="flex cursor-pointer items-center gap-1.5">
-            <input type="checkbox" checked={markRead} onChange={(e) => setMarkRead(e.target.checked)} className="accent-[var(--accent)]" /> 标为已读
+            <input type="checkbox" checked={markRead} onChange={(e) => setMarkRead(e.target.checked)} className="tick-box" /> 标为已读
           </label>
           <label className="flex cursor-pointer items-center gap-1.5">
-            <input type="checkbox" checked={star} onChange={(e) => setStar(e.target.checked)} className="accent-[var(--accent)]" /> 自动标星
+            <input type="checkbox" checked={star} onChange={(e) => setStar(e.target.checked)} className="tick-box" /> 自动标星
           </label>
           <select
             value={moveTo}
             onChange={(e) => setMoveTo(e.target.value as '' | 'junk' | 'trash')}
-            className="rounded-md border border-line bg-panel px-2 py-1 text-xs outline-none"
+            aria-label="移动到"
+            className="field field-sm"
           >
             <option value="">保留在收件箱</option>
             <option value="junk">移至垃圾邮件</option>
@@ -285,7 +290,7 @@ function RulesSection() {
           </select>
           <button
             onClick={() => void addRule()}
-            className="ml-auto flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary"
+            className="btn btn-go btn-sm ml-auto"
           >
             <Plus size={13} /> 添加规则
           </button>
@@ -299,7 +304,7 @@ function RulesSection() {
           <div className="py-8 text-center text-xs text-muted">还没有规则，例如可把“账单/发票”自动标星，或把“noreply”自动静音</div>
         ) : (
           rules.map((r) => (
-            <div key={r.id} className="flex items-center gap-3 rounded-xl border border-line px-3.5 py-2.5">
+            <div key={r.id} className="dent flex items-center gap-3 rounded-[18px] px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className={`truncate text-sm font-medium ${r.enabled ? '' : 'text-muted line-through'}`}>{r.name}</div>
                 <div className="mt-0.5 truncate text-xs text-muted">
@@ -314,7 +319,8 @@ function RulesSection() {
               <button
                 onClick={() => void persist(rules.filter((x) => x.id !== r.id))}
                 title="删除规则"
-                className="rounded-lg p-1.5 text-muted hover:bg-danger/10 hover:text-danger"
+                aria-label={`删除规则 ${r.name}`}
+                className="flat warn"
               >
                 <Trash2 size={14} />
               </button>
@@ -346,7 +352,7 @@ function TemplatesSection() {
   }
 
   return (
-    <div className="mt-6 border-t border-line pt-5">
+    <div className="mt-7">
       <div className="flex items-center justify-between">
         <div>
           <div className="font-medium">写信快捷模板</div>
@@ -354,45 +360,45 @@ function TemplatesSection() {
             写信窗工具栏点“模板”一键插入，支持变量 <code>{'{{date}}'}</code> <code>{'{{time}}'}</code> <code>{'{{me}}'}</code> <code>{'{{to}}'}</code>。
           </p>
         </div>
-        <button onClick={resetDefaults} className="rounded-lg px-2.5 py-1 text-xs text-muted hover:bg-hover hover:text-ink">
+        <button onClick={resetDefaults} className="btn btn-sm">
           恢复默认
         </button>
       </div>
       <div className="mt-3 space-y-2">
         {templates.map((t) => (
-          <div key={t.id} className="flex items-start gap-2 rounded-xl border border-line px-3 py-2">
+          <div key={t.id} className="dent flex items-start gap-2 rounded-[18px] px-4 py-2.5">
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold">{t.name}</div>
               <div className="mt-0.5 truncate text-xs text-muted">{t.body.replace(/\s+/g, ' ')}</div>
             </div>
-            <button onClick={() => remove(t.id)} title="删除模板" className="rounded p-1 text-muted hover:bg-danger/10 hover:text-danger">
+            <button onClick={() => remove(t.id)} title="删除模板" aria-label={`删除模板 ${t.name}`} className="flat warn">
               <Trash2 size={14} />
             </button>
           </div>
         ))}
       </div>
-      <div className="mt-3 space-y-2 rounded-xl border border-line bg-bg/40 p-3">
+      <div className="raise mt-4 space-y-2.5 rounded-[22px] p-4">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="模板名称，如：周报提交"
-            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+            className="field field-sm selectable"
           />
           <input
             value={subject}
             onChange={(e) => setSubject(e.target.value)}
             placeholder="默认主题（可选），如：周报 {{date}}"
-            className="selectable rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs outline-none focus:border-accent"
+            className="field field-sm selectable"
           />
         </div>
         <textarea
           value={body}
           onChange={(e) => setBody(e.target.value)}
           placeholder="模板正文…"
-          className="selectable h-20 w-full resize-none rounded-lg border border-line bg-panel p-2.5 text-xs outline-none focus:border-accent"
+          className="field field-sm selectable h-20 resize-none"
         />
-        <button onClick={add} className="flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-on-primary">
+        <button onClick={add} className="btn btn-go btn-sm">
           <Plus size={13} /> 添加模板
         </button>
       </div>
@@ -434,9 +440,9 @@ function StorageSection() {
   }
 
   return (
-    <div className="mt-5 rounded-xl border border-line p-4">
+    <div className="dent mt-5 rounded-[22px] px-5 py-4">
       <div className="flex items-center gap-2 font-medium">
-        <HardDrive size={16} className="text-accent" /> 本地缓存与压缩引擎
+        <HardDrive size={16} className="text-primary" /> 本地缓存与压缩引擎
       </div>
       {stats ? (
         <div className="mt-2.5 space-y-1 text-xs leading-5 text-muted">
@@ -458,7 +464,7 @@ function StorageSection() {
       <button
         onClick={() => void compact()}
         disabled={busy}
-        className="mt-3 flex items-center gap-1.5 rounded-lg bg-hover px-3 py-1.5 text-xs font-medium hover:bg-accent-soft hover:text-accent disabled:opacity-50"
+        className="btn btn-sm mt-4"
       >
         {busy && <Loader2 size={13} className="animate-spin" />}
         {busy ? '正在整理并压缩…' : '整理并压缩缓存（VACUUM）'}
@@ -489,31 +495,28 @@ export function SettingsDialog() {
   const sigId = sigAccount || accounts[0]?.id || ''
 
   return (
-    <div className={`fade fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm sm:p-6 ${presence.closing ? 'closing' : ''}`}>
-      <div className="pop flex h-[600px] max-h-full w-[860px] max-w-full overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl">
-        <nav className="w-14 shrink-0 space-y-0.5 overflow-y-auto border-r border-line bg-sidebar p-2 md:w-52 md:p-3">
-          <div className="hidden px-3 pb-3 pt-1 text-lg font-bold md:block">设置</div>
+    <Scrim closing={presence.closing}>
+      <div role="dialog" aria-modal="true" aria-label="设置" className="pop float relative flex h-[620px] max-h-full w-[880px] max-w-full rounded-[30px] p-4">
+        <nav className="well tabs-nav w-14 shrink-0 overflow-y-auto rounded-[22px] p-1.5 md:w-48" style={{ '--i': tabs.findIndex((t) => t.key === tab) } as CSSProperties}>
+          <i aria-hidden="true" />
           {tabs.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
               onClick={() => setTab(key)}
               title={label}
               aria-label={label}
-              className={`no-press flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 md:justify-start md:px-3 md:py-2 ${tab === key ? 'bg-accent-soft font-medium text-accent' : 'hover:bg-hover'}`}
+              aria-current={tab === key ? 'page' : undefined}
+              className="tab"
             >
               <Icon size={17} /> <span className="hidden md:inline">{label}</span>
             </button>
           ))}
         </nav>
 
-        <div key={tab} className="fade-in relative min-w-0 flex-1 overflow-y-auto p-5 md:p-8">
-          <button onClick={() => setSettings(false)} className="absolute right-4 top-4 rounded p-1 hover:bg-hover">
-            <X size={18} />
-          </button>
-
+        <div key={tab} className="fade-in min-w-0 flex-1 overflow-y-auto px-4 pb-4 pt-3 md:px-7">
           {tab === 'accounts' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">账号</h2>
+              <h2 className="mb-2 text-xl font-semibold">账号</h2>
               {accounts.map((a) => (
                 <div key={a.id} className="flex items-center gap-3 border-b border-line py-3">
                   <Avatar name={a.name} />
@@ -530,7 +533,7 @@ export function SettingsDialog() {
                         showToast(`移除失败：${e}`)
                       }
                     }}
-                    className="rounded-lg px-3 py-1.5 text-sm text-danger hover:bg-danger/10"
+                    className="btn btn-sm text-danger"
                   >
                     移除
                   </button>
@@ -538,7 +541,7 @@ export function SettingsDialog() {
               ))}
               <button
                 onClick={() => { setSettings(false); setAddAccount(true) }}
-                className="mt-4 rounded-lg bg-primary px-4 py-2 text-on-primary"
+                className="btn btn-go mt-5"
               >
                 添加账号
               </button>
@@ -548,14 +551,14 @@ export function SettingsDialog() {
 
           {tab === 'appearance' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">外观</h2>
+              <h2 className="mb-2 text-xl font-semibold">外观</h2>
               <div className="font-medium">配色方案</div>
-              <p className="mb-3 mt-0.5 text-xs text-muted">点一下立即生效，每套都有浅色和深色两版。邮件正文保持发件人原来的样式。</p>
-              <PalettePicker value={st.palette} onChange={(palette) => st.set({ palette })} />
-              <Row title="主题">
+              <p className="mb-3 mt-0.5 text-xs text-muted">点一下立即换上。带底色的网页邮件保持发件人原来的样子。</p>
+              <PalettePicker />
+              <Row title="明暗">
                 <Segmented<ThemeMode> value={st.theme} onChange={(theme) => st.set({ theme })} options={[['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']]} />
               </Row>
-              <Row title="列表密度" desc="紧凑模式一屏能看到更多邮件">
+              <Row title="列表密度" desc="紧凑模式不显示正文预览，一屏能看到更多邮件">
                 <Segmented<Density> value={st.density} onChange={(density) => st.set({ density })} options={[['comfortable', '舒适'], ['compact', '紧凑']]} />
               </Row>
               <Row title="列表里显示头像" desc="关闭后一屏更整齐，用圆点标记未读">
@@ -571,16 +574,16 @@ export function SettingsDialog() {
                 <Switch on={st.threads} onChange={(threads) => st.set({ threads })} />
               </Row>
               <Row title="字号" desc={`当前 ${st.fontSize}px`}>
-                <input type="range" min={12} max={18} value={st.fontSize} onChange={(e) => st.set({ fontSize: Number(e.target.value) })} className="w-40 accent-[var(--accent)]" />
+                <input type="range" min={12} max={18} value={st.fontSize} onChange={(e) => st.set({ fontSize: Number(e.target.value) })} aria-label="字号" className="w-40 accent-[var(--ai)]" />
               </Row>
             </>
           )}
 
           {tab === 'notify' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">通知与启动</h2>
+              <h2 className="mb-2 text-xl font-semibold">通知与启动</h2>
               <Row title="新邮件通知" desc="在桌面右下角弹出卡片，点开直达那封邮件；全屏看视频或演示时不打扰">
-                <button onClick={testNotice} className="rounded-lg border border-line px-3 py-1 text-sm hover:bg-hover">弹一条看看</button>
+                <button onClick={testNotice} className="btn btn-sm">弹一条看看</button>
                 <Switch on={st.notify} onChange={(notify) => st.set({ notify })} />
               </Row>
               <Row title="通知提示音" desc="使用 Windows 声音方案里的“新邮件通知”">
@@ -607,14 +610,14 @@ export function SettingsDialog() {
 
           {tab === 'signature' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">写信与签名</h2>
+              <h2 className="mb-2 text-xl font-semibold">写信与模板</h2>
               <Row title="撤销发送" desc="点发送后先等几秒，期间可以点“撤销”继续修改">
                 <Segmented value={String(st.sendDelay)} onChange={(v) => st.set({ sendDelay: Number(v) })} options={[['0', '关闭'], ['5', '5 秒'], ['10', '10 秒']]} />
               </Row>
               <div className="mt-4 font-medium">签名</div>
               <p className="mb-3 mt-0.5 text-xs text-muted">写新邮件、回复和转发时自动插入，每个账号一份。</p>
               {accounts.length > 1 && (
-                <select value={sigId} onChange={(e) => setSigAccount(e.target.value)} className="mb-3 rounded-lg border border-line bg-transparent px-3 py-2">
+                <select value={sigId} onChange={(e) => setSigAccount(e.target.value)} aria-label="签名所属账号" className="field mb-3">
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>{a.address}</option>
                   ))}
@@ -625,7 +628,8 @@ export function SettingsDialog() {
                 defaultValue={st.signatures[sigId] ?? ''}
                 onChange={(e) => st.setSignature(sigId, e.target.value)}
                 placeholder="例如：张三 | 产品经理"
-                className="selectable h-32 w-full resize-none rounded-lg border border-line bg-transparent p-3 outline-none focus:border-accent"
+                aria-label="签名"
+                className="field selectable h-32 resize-none !rounded-[20px]"
               />
               <TemplatesSection />
             </>
@@ -635,23 +639,20 @@ export function SettingsDialog() {
 
           {tab === 'translate' && (
             <>
-              <div className="mb-3 rounded-xl border border-accent/20 bg-accent-soft/40 px-3.5 py-2.5 text-xs leading-5 text-ink/85">
-                此处配置的 OpenAI 兼容模型与密钥会同时驱动：<b>邮件翻译</b>、<b>一键 AI 摘要（本地缓存）</b> 与 <b>AI 帮写回复</b>。
-              </div>
               <TranslateSettings />
             </>
           )}
 
           {tab === 'privacy' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">隐私与安全</h2>
+              <h2 className="mb-2 text-xl font-semibold">隐私与安全</h2>
               <Row title="自动加载远程图片" desc="默认关闭：营销邮件常用远程图片追踪你是否打开了邮件">
                 <Switch on={st.loadRemoteImages} onChange={(loadRemoteImages) => st.set({ loadRemoteImages })} />
               </Row>
               <StorageSection />
               <div className="mt-4 space-y-1.5 text-sm text-muted">
                 <p>· 邮件正文在沙箱中渲染，其中的脚本不会执行，内嵌表单与跳转会被自动拦截。</p>
-                <p>· 只有点“翻译”时，那封邮件的主题和正文才会发给你设置的翻译服务。</p>
+                <p>· 点“翻译”时，那封邮件的主题和正文会发给你设置的服务；点“AI 总结”或“AI 帮写”时，发送的是整个会话的发件人、时间、主题和正文。不点就不发送。</p>
                 <p>· 邮箱授权码、密码和翻译密钥保存在 Windows 凭据管理器，不写入任何文件。</p>
                 <p>· 邮件缓存保存在本机应用数据目录，移除账号时一并清除。</p>
               </div>
@@ -660,11 +661,11 @@ export function SettingsDialog() {
 
           {tab === 'keys' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">快捷键</h2>
+              <h2 className="mb-2 text-xl font-semibold">快捷键</h2>
               {shortcuts.map(([k, d]) => (
                 <div key={k} className="flex items-center justify-between border-b border-line py-3">
                   <span>{d}</span>
-                  <kbd className="rounded-md bg-hover px-2 py-0.5 text-xs">{k}</kbd>
+                  <kbd className="chip mo">{k}</kbd>
                 </div>
               ))}
             </>
@@ -672,7 +673,7 @@ export function SettingsDialog() {
 
           {tab === 'about' && (
             <>
-              <h2 className="mb-2 text-xl font-bold">关于</h2>
+              <h2 className="mb-2 text-xl font-semibold">关于</h2>
               <p className="text-sm leading-7 text-muted">
                 Penguin Mail 0.5.1<br />
                 基于 Tauri 2 + React，通过标准 IMAP / SMTP 或 Cloud Mail 接口收发邮件。<br />
@@ -681,7 +682,10 @@ export function SettingsDialog() {
             </>
           )}
         </div>
+        <button onClick={() => setSettings(false)} aria-label="关闭设置" title="关闭（Esc）" className="rb sm absolute right-5 top-5">
+          <X size={16} />
+        </button>
       </div>
-    </div>
+    </Scrim>
   )
 }

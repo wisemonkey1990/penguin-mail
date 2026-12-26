@@ -1,14 +1,16 @@
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { isTauri, setCloseToTray } from './api'
-import { applyPalette } from './themes'
+import { paletteId } from './themes'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type Density = 'comfortable' | 'compact'
 
 interface Settings {
   theme: ThemeMode
-  /** 配色方案，见 themes.json */
+  /** 浅色和深色各选一套配色，见 themes.ts */
   palette: string
+  paletteDark: string
   /** 邮件列表里显示发件人头像 */
   avatars: boolean
   /** 窗口够宽时在阅读区右侧显示联系人栏 */
@@ -43,11 +45,16 @@ interface Settings {
 
 const KEY = 'penguin-mail.settings'
 
+/** 界面换代时 +1，旧设置里过时的几项回到新默认值 */
+const VERSION = 2
+
 const defaults = {
+  version: VERSION,
   theme: 'light' as ThemeMode,
-  palette: 'ink',
+  palette: 'bai',
+  paletteDark: 'mo',
   avatars: false,
-  contactPanel: true,
+  contactPanel: false,
   density: 'comfortable' as Density,
   fontSize: 14,
   notify: true,
@@ -61,14 +68,17 @@ const defaults = {
   trModel: '',
   trTarget: 'zh',
   signatures: {} as Record<string, string>,
-  sidebarWidth: 256,
-  listWidth: 384,
+  sidebarWidth: 216,
+  listWidth: 352,
   sidebarCollapsed: false,
 }
 
 export function load(): typeof defaults {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}')
+    // 0.6 换了整套界面：原来的 12 套配色、栏宽和联系人栏不再沿用，其余设置不动
+    if ((saved.version ?? 1) < VERSION) for (const k of ['palette', 'sidebarWidth', 'listWidth', 'contactPanel']) delete saved[k]
+    return { ...defaults, ...saved, version: VERSION }
   } catch {
     return defaults
   }
@@ -95,22 +105,37 @@ function persist(s: Settings) {
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
-/** 把主题、密度、字号应用到 <html> */
-export function apply(s: Pick<Settings, 'theme' | 'palette' | 'density' | 'fontSize'>) {
-  const dark = s.theme === 'dark' || (s.theme === 'system' && media.matches)
+const isDark = (theme: ThemeMode) => theme === 'dark' || (theme === 'system' && media.matches)
+
+/** 现在显示的是不是深色，跟随系统时系统切换也会更新 */
+export function useDark() {
+  const theme = useSettings((s) => s.theme)
+  const system = useSyncExternalStore(
+    (f) => {
+      media.addEventListener('change', f)
+      return () => media.removeEventListener('change', f)
+    },
+    () => media.matches,
+  )
+  return theme === 'system' ? system : theme === 'dark'
+}
+
+/** 把配色和字号应用到 <html> */
+export function apply(s: Pick<Settings, 'theme' | 'palette' | 'paletteDark' | 'fontSize'>) {
+  const dark = isDark(s.theme)
+  const palette = paletteId(dark ? s.paletteDark : s.palette, dark)
   const root = document.documentElement
   // 主题变化时先关掉过渡，强制应用样式后下一帧恢复
-  const themeChanged = root.classList.contains('dark') !== dark || root.dataset.palette !== s.palette
-  root.dataset.palette = s.palette
+  const themeChanged = root.classList.contains('dark') !== dark || root.dataset.palette !== palette
+  root.dataset.palette = palette
   if (themeChanged) root.classList.add('no-transitions')
   root.classList.toggle('dark', dark)
-  applyPalette(s.palette, dark)
   if (themeChanged) {
     void root.offsetHeight
     requestAnimationFrame(() => root.classList.remove('no-transitions'))
   }
-  root.dataset.density = s.density
   root.style.setProperty('--base-font', `${s.fontSize}px`)
+  root.style.setProperty('--k', String(s.fontSize / 14))
 }
 
 export function initSettings() {

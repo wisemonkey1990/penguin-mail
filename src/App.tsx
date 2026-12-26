@@ -13,11 +13,13 @@ import { Reader } from './components/Reader'
 import { SettingsDialog } from './components/Settings'
 import { Sidebar, SidebarDrawer } from './components/Sidebar'
 import { Splitter } from './components/Splitter'
+import { TitleBar } from './components/TitleBar'
 import { buildCompose } from './compose'
 import { useContacts } from './contacts'
 import { isSingle, LIST, SIDEBAR, toggleSidebar, useDrawer, useLayout } from './layout'
 import { flushPending, undoLast, usePending } from './pending'
 import { usePresence } from './presence'
+import { focusQuick } from './quick'
 import { initSettings, useSettings } from './settings'
 import { expandRows, findMail, hydrateMail, selectUnread, threadMails, useStore } from './store'
 import { translateMail } from './translate'
@@ -103,6 +105,7 @@ function useShortcuts() {
         if (key === 'r' || key === 'f') {
           e.preventDefault()
           const mode = key === 'f' ? 'forward' : e.shiftKey ? 'replyAll' : 'reply'
+          if (mode === 'reply' && focusQuick()) return
           void s.ensureBodies([mail]).then(() => {
             const full = hydrateMail(useStore.getState(), mail)
             useStore.getState().openCompose(buildCompose(mode, account, sig(account.id), full))
@@ -242,17 +245,18 @@ export default function App() {
   }, [init])
 
   return (
-    <div className="flex h-full flex-col">
-      {/* 同步中不打扰：状态只体现在列表左上角刷新图标的旋转上；只有出错才显示横幅 */}
+    <div className="shell">
+      <TitleBar sidebar={layout.sidebar} list={layout.list} rail={layout.rail} single={layout.single} reading={reading} book={book} />
+      {/* 同步中不打扰：状态只体现在列表右上角刷新图标的旋转上；只有出错才显示横幅 */}
       {error && (
-        <div className="fade-in flex items-center gap-3 bg-danger/10 px-4 py-1.5 text-sm text-danger">
+        <div className="dent fade-in mx-5 mb-1 mt-2 flex flex-none items-center gap-3 rounded-full px-5 py-1.5 text-[13px] text-danger">
           <span className="flex-1 truncate">{`${error}（已缓存的邮件仍可阅读）`}</span>
-          <button onClick={() => void sync()} disabled={syncing} className="underline disabled:opacity-50">
+          <button onClick={() => void sync()} disabled={syncing} className="font-medium underline underline-offset-4 disabled:opacity-50">
             {syncing ? '重试中…' : '重试'}
           </button>
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1 bg-bg">
+      <div className="relative flex min-h-0 flex-1">
         <Sidebar width={layout.sidebar} collapsed={layout.rail} />
         <SidebarDrawer />
         {!layout.rail && (
@@ -265,8 +269,7 @@ export default function App() {
             onReset={() => set({ sidebarWidth: SIDEBAR.default })}
           />
         )}
-        {/* 邮件区是浮在底色上的一整块面板；单栏的窄窗口里不留边距 */}
-        <div className={`flex min-w-0 flex-1 overflow-hidden bg-panel ${layout.single ? '' : 'my-2 mr-2 rounded-xl border border-line shadow-sm'}`}>
+        <div className="flex min-w-0 flex-1">
         {book && <Contacts listWidth={layout.list} single={layout.single} />}
         <div
           hidden={book}
@@ -299,16 +302,17 @@ export default function App() {
       <OutboxDialog />
       <FollowUpDialog />
       <CommandPalette />
-      <div className="pointer-events-none fixed inset-x-0 bottom-6 z-30 flex flex-col items-center gap-2">
+      {/* 提示停在阅读区中间、回复槽上方，不盖住列表 */}
+      <div style={{ left: layout.single || reading ? layout.sidebar : layout.sidebar + layout.list }} className="toasts">
         {toastBox.mounted && (
-          <div role="status" className={`toast max-w-xl rounded-lg bg-ink px-4 py-2.5 text-sm text-bg shadow-lg ${toastBox.closing ? 'closing' : ''}`}>
+          <div role="status" className={`toast float max-w-xl rounded-[21px] px-5 py-2.5 text-[13.5px] font-medium ${toastBox.closing ? 'closing' : ''}`}>
             <Morph text={toastText} />
           </div>
         )}
         {undoBox.mounted && (
-          <div role="status" className={`undo-bar toast pointer-events-auto flex items-center gap-1 rounded-lg bg-ink py-1 pl-4 pr-1 text-sm text-bg shadow-lg ${undoBox.closing ? 'closing' : ''}`}>
+          <div role="status" className={`undo-bar toast float pointer-events-auto flex items-center gap-1.5 rounded-[21px] py-1 pl-5 pr-1.5 text-[13.5px] font-medium ${undoBox.closing ? 'closing' : ''}`}>
             <Morph text={undoText} />
-            <button onClick={undoLast} title="撤销（Ctrl+Z）" className="rounded-md px-3 py-1.5 font-semibold hover:bg-bg/15">
+            <button onClick={undoLast} title="撤销（Ctrl+Z）" className="rounded-full px-3 py-1.5 font-semibold text-accent hover:bg-hover">
               撤销
             </button>
           </div>

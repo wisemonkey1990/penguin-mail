@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { providers } from '../api'
 import { usePresence } from '../presence'
 import { useStore } from '../store'
+import { Scrim } from './Scrim'
 
 export function AddAccount() {
   const { addAccountOpen, accounts, setAddAccount, addAccount } = useStore()
@@ -52,35 +53,34 @@ export function AddAccount() {
     }
   }
 
-  const field = 'selectable w-full rounded-lg border border-line bg-transparent px-3 py-2 outline-none focus:border-accent'
+  const field = 'field selectable'
 
   return (
-    <div className={`fade fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-6 backdrop-blur-sm ${presence.closing ? 'closing' : ''}`}>
-      <div className="pop max-h-full w-[560px] max-w-full overflow-y-auto rounded-2xl border border-line bg-panel p-6 shadow-2xl">
+    <Scrim closing={presence.closing}>
+      <div role="dialog" aria-modal="true" aria-label="添加邮箱账号" className="pop float relative max-h-full w-[560px] max-w-full overflow-y-auto rounded-[30px] p-7">
         <div className="flex items-center justify-between">
-          <h2 className="text-xl font-bold">添加邮箱账号</h2>
+          <h2 className="text-xl font-semibold">添加邮箱账号</h2>
           {accounts.length > 0 && (
-            <button onClick={() => setAddAccount(false)} className="rounded p-1 hover:bg-hover">
-              <X size={18} />
+            <button onClick={() => setAddAccount(false)} aria-label="关闭" className="rb sm">
+              <X size={16} />
             </button>
           )}
         </div>
 
-        <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4">
+        <div className="opts mt-5 grid grid-cols-3 sm:grid-cols-4">
           {providers.map((p) => (
             <button
               key={p.key}
               onClick={() => setPk(p.key)}
-              className={`whitespace-nowrap rounded-lg border px-2 py-2.5 ${
-                pk === p.key ? 'border-accent bg-accent-soft font-medium text-accent' : 'border-line hover:bg-hover'
-              }`}
+              aria-pressed={pk === p.key}
+              className={`opt !h-10 !px-2 ${pk === p.key ? 'on' : ''}`}
             >
               {p.name}
             </button>
           ))}
         </div>
 
-        <div className="mt-4 space-y-3">
+        <div className="mt-5 space-y-3">
           <input className={field} placeholder="邮箱地址" value={address} onChange={(e) => setAddress(e.target.value)} />
           <div className="relative">
             <input
@@ -90,7 +90,7 @@ export function AddAccount() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-            <button onClick={() => setShow(!show)} className="absolute right-3 top-2.5 text-muted">
+            <button onClick={() => setShow(!show)} aria-label={show ? '隐藏' : '显示'} className="flat absolute right-2.5 top-1.5">
               {show ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
@@ -119,17 +119,17 @@ export function AddAccount() {
           )}
         </div>
 
-        {error && <div className="mt-4 rounded-lg bg-danger/10 p-3 text-sm text-danger">{error}</div>}
+        {error && <div className="selectable mt-4 rounded-[16px] bg-danger/10 px-4 py-3 text-sm text-danger">{error}</div>}
 
         <button
           onClick={submit}
           disabled={!canSubmit}
-          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-2.5 font-medium text-on-primary disabled:opacity-40"
+          className="btn btn-go mt-6 !h-11 w-full !rounded-[22px]"
         >
           {busy && <Loader2 size={16} className="animate-spin" />}
           {busy ? '正在测试连接…' : '测试连接并添加'}
         </button>
       </div>
-    </div>
+    </Scrim>
   )
 }

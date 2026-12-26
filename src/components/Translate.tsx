@@ -15,7 +15,7 @@ export function TranslateBar({ mail }: { mail: Mail }) {
   const start = () => void translateMail(mail)
   const again = t?.status === 'done' && t.target !== target
   return (
-    <div role="status" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+    <div role="status" className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
       {t?.status === 'busy' ? <Loader2 size={15} className="animate-spin" /> : <Languages size={15} />}
       {!t && (
         <button onClick={start} title={`翻译成${LANGS[target]}（T）`} className={link}>翻译成{LANGS[target]}</button>
@@ -65,8 +65,8 @@ export function TranslateSettings() {
   const [busy, setBusy] = useState('')
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
   const preset = custom ? undefined : presets.find((p) => p.base === trBase)
-  const field = 'selectable min-w-0 flex-1 rounded-lg border border-line bg-transparent px-3 py-2 outline-none focus:border-accent'
-  const button = 'shrink-0 whitespace-nowrap rounded-lg bg-hover px-3 py-2 text-sm hover:bg-accent-soft disabled:opacity-40'
+  const field = 'field selectable min-w-0 flex-1'
+  const button = 'btn !h-10'
 
   useEffect(() => {
     let live = true
@@ -105,16 +105,16 @@ export function TranslateSettings() {
 
   return (
     <>
-      <h2 className="mb-2 text-xl font-bold">翻译</h2>
-      <p className="mb-4 text-sm text-muted">点“翻译”时，这封邮件的主题和正文会发送给下面选择的服务，附件和收发件人栏不会发送。不点就不发送。</p>
-      <div className="mb-1 text-xs text-muted">翻译服务</div>
-      <div className="flex flex-wrap gap-2">
+      <h2 className="mb-2 text-xl font-semibold">AI 与翻译</h2>
+      <p className="mb-4 max-w-[560px] text-sm leading-6 text-muted">翻译、AI 总结和 AI 帮写共用下面选择的服务。翻译会发送这封邮件的主题和正文，总结和帮写还会带上同一会话的往来和发件人。附件不会发送，不点就什么都不发。</p>
+      <div className="mb-1.5 text-xs text-muted">使用的服务</div>
+      <div className="opts inline-flex max-w-full flex-wrap">
         {presets.map((p) => (
-          <button key={p.name} aria-pressed={preset === p} onClick={() => choose(p.base, p.model)} className={`rounded-lg border px-3 py-1.5 ${preset === p ? 'border-accent bg-accent-soft font-medium text-accent' : 'border-line hover:bg-hover'}`}>
+          <button key={p.name} aria-pressed={preset === p} onClick={() => choose(p.base, p.model)} className={`opt ${preset === p ? 'on' : ''}`}>
             {p.name}
           </button>
         ))}
-        <button aria-pressed={custom} onClick={() => choose('', '', true)} className={`rounded-lg border px-3 py-1.5 ${custom ? 'border-accent bg-accent-soft font-medium text-accent' : 'border-line hover:bg-hover'}`}>
+        <button aria-pressed={custom} onClick={() => choose('', '', true)} className={`opt ${custom ? 'on' : ''}`}>
           其他（兼容 OpenAI 格式）
         </button>
       </div>
@@ -130,7 +130,7 @@ export function TranslateSettings() {
             <div className="mb-1 flex items-center gap-1 text-xs text-muted">
               API 密钥 {saved && <span className="flex items-center gap-0.5 text-accent"><Check size={12} /> 已保存在 Windows 凭据管理器</span>}
             </div>
-            <div className="flex gap-2">
+            <div className="flex gap-2.5">
               <input aria-label="API 密钥" type="password" autoComplete="off" className={field} value={key} placeholder={saved ? '要更换时在这里粘贴新的' : '粘贴密钥'} onChange={(e) => setKey(e.target.value)} />
               <button disabled={!key.trim() || !trBase || !!busy} className={button} onClick={() => void run('key', async () => { await store(); return '密钥已保存' })}>保存</button>
               {saved && (
@@ -140,7 +140,7 @@ export function TranslateSettings() {
           </div>
           <div>
             <div className="mb-1 text-xs text-muted">模型</div>
-            <div className="flex gap-2">
+            <div className="flex gap-2.5">
               <input aria-label="模型" list="tr-models" className={field} value={trModel} placeholder="模型名称" onChange={(e) => set({ trModel: e.target.value.trim() })} />
               <datalist id="tr-models">{models.map((m) => <option key={m} value={m} />)}</datalist>
               <button
@@ -160,18 +160,18 @@ export function TranslateSettings() {
           </div>
           <label className="block">
             <span className="mb-1 block text-xs text-muted">翻译成</span>
-            <select aria-label="翻译成" value={trTarget} onChange={(e) => set({ trTarget: e.target.value })} className="rounded-lg border border-line bg-panel px-3 py-2">
+            <select aria-label="翻译成" value={trTarget} onChange={(e) => set({ trTarget: e.target.value })} className="field">
               {Object.entries(LANGS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </label>
           <button
             disabled={!trBase || !trModel || !!busy}
             onClick={() => void run('test', async () => { await store(); return `测试成功：${await testTranslate()}` })}
-            className="rounded-lg bg-primary px-4 py-2 font-medium text-on-primary disabled:opacity-40"
+            className="btn btn-go"
           >
             {busy === 'test' ? '测试中…' : '测试一下'}
           </button>
-          {note && <div role="status" className={`selectable rounded-lg px-3 py-2 text-sm [overflow-wrap:anywhere] ${note.ok ? 'bg-accent-soft' : 'bg-danger/10 text-danger'}`}>{note.text}</div>}
+          {note && <div role="status" className={`dent selectable rounded-[16px] px-4 py-2.5 text-sm [overflow-wrap:anywhere] ${note.ok ? '' : 'text-danger'}`}>{note.text}</div>}
         </div>
       )}
     </>

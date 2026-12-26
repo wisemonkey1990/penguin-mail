@@ -15,6 +15,7 @@ const m = (
   extra: Partial<Mail> = {},
 ): Mail => {
   n += 1
+  const [h, min] = time.split(':').map(Number)
   return {
     id: `qq|inbox|${n}`,
     uid: n,
@@ -31,7 +32,7 @@ const m = (
     body: [preview, '这是一封示例邮件，用于预览界面效果。', '此致，', fromName],
     date: '2026年12月21日',
     time,
-    ts: 1_800_000_000_000 - n * 3_600_000,
+    ts: new Date().setHours(h, min, 0, 0),
     unread: false,
     starred: false,
     attachments: [],

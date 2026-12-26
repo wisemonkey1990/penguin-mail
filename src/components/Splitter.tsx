@@ -45,7 +45,7 @@ export function Splitter({ label, width, min, max, onResize, onReset }: Props) {
           e.preventDefault()
           resize(width + (e.key === 'ArrowLeft' ? -16 : 16))
         }}
-        className="absolute inset-y-0 -left-1 w-2 cursor-col-resize touch-none outline-none hover:bg-accent/30 focus-visible:bg-accent/50 active:bg-accent/50"
+        className="splitter"
       />
     </div>
   )

@@ -26,6 +26,8 @@ interface State extends Book {
   open: boolean
   /** 读取失败时不允许写入，避免用空数据覆盖原来的通讯录 */
   ready: boolean
+  /** 通讯录文件读不出来的原因；非空时页面上一直提示 */
+  broken: string | null
   /** 在邮件里点“加入通讯录”时弹出的表单 */
   dialog: Draft | null
   load: () => Promise<void>
@@ -39,11 +41,9 @@ const KEY = 'penguin-mail.contacts'
 const norm = (e: string) => e.trim().toLowerCase()
 
 let onToast: ((msg: string) => void) | null = null
-let onError: ((msg: string) => void) | null = null
 /** 由 store 初始化时注入提示回调，避免与 store.ts 形成循环动态导入 */
-export function bindContactsNotice(toast: (msg: string) => void, err: (msg: string) => void) {
+export function bindContactsNotice(toast: (msg: string) => void) {
   onToast = toast
-  onError = err
 }
 
 const clean = (d: Draft): Contact => ({
@@ -102,14 +102,16 @@ export const useContacts = create<State>((set, get) => {
     ignored: [],
     open: false,
     ready: false,
+    broken: null,
     dialog: null,
 
     load: async () => {
       try {
         const b = api.isTauri ? await api.loadContacts() : (JSON.parse(localStorage.getItem(KEY) ?? 'null') as Book | null)
-        set({ contacts: b?.contacts ?? [], ignored: b?.ignored ?? [], ready: true })
+        set({ contacts: b?.contacts ?? [], ignored: b?.ignored ?? [], ready: true, broken: null })
       } catch (e) {
-        onError?.(`通讯录读取失败：${e}`)
+        set({ broken: String(e) })
+        onToast?.(`通讯录读取失败：${e}`)
       }
     },
 

@@ -830,6 +830,22 @@ fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// 自绘标题栏上的窗口按钮；返回操作后窗口是否最大化
+#[tauri::command]
+fn window_action(window: tauri::WebviewWindow, action: String) -> Result<bool, String> {
+    let fail = |e: tauri::Error| e.to_string();
+    let max = window.is_maximized().map_err(fail)?;
+    match action.as_str() {
+        "minimize" => window.minimize().map_err(fail)?,
+        "maximize" if max => window.unmaximize().map_err(fail)?,
+        "maximize" => window.maximize().map_err(fail)?,
+        // 和点系统的关闭按钮走同一条路：按设置收到托盘或退出
+        "close" => window.close().map_err(fail)?,
+        _ => return Ok(max),
+    }
+    window.is_maximized().map_err(fail)
+}
+
 #[tauri::command]
 fn toggle_fullscreen(window: tauri::WebviewWindow) -> Result<(), String> {
     let on = window.is_fullscreen().map_err(|e| e.to_string())?;
@@ -1320,6 +1336,7 @@ pub fn run_app() {
             get_autostart,
             set_autostart,
             toggle_fullscreen,
+            window_action,
             send_mail,
             list_outbox,
             enqueue_outbox,

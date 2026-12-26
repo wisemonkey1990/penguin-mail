@@ -5,7 +5,6 @@ import { useStore } from '../store'
 import type { Mail } from '../types'
 import { Avatar } from './Sidebar'
 
-const PANEL = 224
 const RECENT = 5
 
 /** 阅读区右侧：这个发件人是谁、最近往来、发过的附件。只用本机已有的数据 */
@@ -31,43 +30,45 @@ export function ContactPanel({ mail }: { mail: Mail }) {
     const f = [mail, ...rel].flatMap((m) => m.attachments.map((a) => ({ id: m.id, name: a.name }))).slice(0, RECENT)
     return { related: rel, files: f }
   }, [mails, mail, email])
-  const title = 'mb-1 mt-5 text-xs text-muted'
-  const item = 'no-press -mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-md px-2 py-1 text-left hover:bg-hover'
 
   return (
-    <div aria-label="联系人" role="complementary" style={{ width: PANEL }} className="contact-panel fade-in shrink-0 overflow-y-auto border-l border-line p-4">
-      <Avatar name={name} size={46} />
-      <div className="selectable mt-3 truncate font-semibold" title={name}>{name}</div>
+    <div aria-label="联系人" role="complementary" className="contact-panel who">
+      <Avatar name={name} size={76} deep />
+      <div className="selectable mt-4 truncate text-[17px] font-semibold" title={name}>{name}</div>
       <div className="selectable truncate text-xs text-muted" title={email}>{email}</div>
       {c && [c.company, c.title, c.phone].filter(Boolean).map((v) => (
         <div key={v} className="selectable mt-1 truncate" title={v}>{v}</div>
       ))}
       {account && (
         <>
-          <div className={title}>收件账号</div>
-          <div className="truncate">{account.name}</div>
+          <div className="who-lab">收件账号</div>
+          <div className="truncate px-1">{account.name}</div>
         </>
       )}
       {related.length > 0 && (
         <>
-          <div className={title}>最近往来</div>
-          {related.slice(0, RECENT).map((m) => (
-            <button key={m.id} onClick={() => openMail(m.id)} title={m.subject} className={item}>
-              <span className="min-w-0 flex-1 truncate">{m.subject}</span>
-              <span className="shrink-0 text-xs tabular-nums text-muted">{m.time}</span>
-            </button>
-          ))}
+          <div className="who-lab">最近往来</div>
+          <div className="well pn">
+            {related.slice(0, RECENT).map((m) => (
+              <button key={m.id} onClick={() => openMail(m.id)} title={m.subject} className="x">
+                <span>{m.subject}</span>
+                <time className="mo">{m.time}</time>
+              </button>
+            ))}
+          </div>
         </>
       )}
       {files.length > 0 && (
         <>
-          <div className={title}>附件</div>
-          {files.map((f, i) => (
-            <button key={i} onClick={() => openMail(f.id)} title={f.name} className={item}>
-              <Paperclip size={13} className="shrink-0 text-muted" />
-              <span className="min-w-0 truncate">{f.name}</span>
-            </button>
-          ))}
+          <div className="who-lab">发过的附件</div>
+          <div className="well pn">
+            {files.map((f, i) => (
+              <button key={i} onClick={() => openMail(f.id)} title={f.name} className="x">
+                <Paperclip size={13} className="shrink-0 text-muted" />
+                <span>{f.name}</span>
+              </button>
+            ))}
+          </div>
         </>
       )}
     </div>

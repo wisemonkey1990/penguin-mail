@@ -1,10 +1,10 @@
-import { AlarmClock, Clock, FileText, Inbox, Layers, Menu, Moon, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users, X } from 'lucide-react'
-import { useMemo, useState, type ComponentType, type ReactNode } from 'react'
+import { AlarmClock, Clock, FileText, Inbox, Layers, Moon, PenSquare, Plus, Send, Settings, ShieldAlert, Star, Sun, Trash2, Users, X } from 'lucide-react'
+import { useMemo, useState, type ComponentType, type CSSProperties } from 'react'
 import { buildCompose } from '../compose'
 import { useContacts } from '../contacts'
-import { SIDEBAR, toggleSidebar, useDrawer } from '../layout'
+import { SIDEBAR, useDrawer } from '../layout'
 import { playScene } from '../scene'
-import { useSettings } from '../settings'
+import { useDark, useSettings } from '../settings'
 import { usePresence } from '../presence'
 import { selectHasTrash, useStore } from '../store'
 import { Morph } from './Morph'
@@ -20,33 +20,22 @@ const allFolders: { kind: FolderKind; label: string; icon: ComponentType<{ size?
   { kind: 'trash', label: '已删除', icon: Trash2 },
 ]
 
-export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
+export function Avatar({ name, size = 36, deep = false }: { name: string; size?: number; deep?: boolean }) {
   return (
-    <div
-      className="flex shrink-0 items-center justify-center rounded-full bg-avatar font-semibold text-avatar-ink"
-      style={{ width: size, height: size, fontSize: size * 0.42 }}
-    >
+    <div className={`mk ${deep ? 'deep' : ''}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }}>
       {name.trim().slice(0, 1).toUpperCase() || '?'}
     </div>
   )
 }
 
-/** 导航栏收起、图标很小时，右上角只显示一个点 */
-function Unread({ count, children }: { count: number; children: ReactNode }) {
-  return (
-    <span className="relative shrink-0">
-      {children}
-      {count > 0 && <span aria-label={`${count} 封未读`} className="unread-badge absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-unread" />}
-    </span>
-  )
-}
+const short = (n: number) => (n > 99 ? '99+' : String(n))
 
 /** 账号右侧的未读数 */
 function Count({ count }: { count: number }) {
   if (!count) return null
   return (
-    <span aria-label={`${count} 封未读`} className="unread-badge ml-auto shrink-0 text-xs font-semibold tabular-nums text-unread">
-      {count > 99 ? '99+' : count}
+    <span aria-label={`${count} 封未读`} className="unread-badge ml-auto shrink-0 text-xs font-medium tabular-nums">
+      {short(count)}
     </span>
   )
 }
@@ -58,8 +47,9 @@ export function SidebarDrawer() {
   if (!box.mounted) return null
   const close = () => useDrawer.setState({ open: false })
   return (
-    <div className={`fade absolute inset-0 z-[15] bg-black/30 ${box.closing ? 'closing' : ''}`} onClick={close}>
-      <div className="drawer flex h-full w-fit max-w-full shadow-2xl">
+    <div className={`fade absolute inset-0 z-[15] ${box.closing ? 'closing' : ''}`} onClick={close}>
+      <div className="absolute inset-0 bg-bg/55 backdrop-blur-[3px]" />
+      <div className="drawer float relative mb-5 ml-2 flex h-[calc(100%-1.25rem)] w-fit max-w-full rounded-[26px]">
         <Sidebar width={SIDEBAR.default} collapsed={false} />
       </div>
     </div>
@@ -92,12 +82,11 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   const dueFollowUps = followUps.filter((f) => f.status === 'due').length
   const openFollowUps = followUps.filter((f) => f.status === 'open' || f.status === 'due').length
   const labelColors = ['#1e6fff', '#16a34a', '#ea580c', '#9333ea', '#d9363e', '#0891b2']
-  const theme = useSettings((s) => s.theme)
+  const dark = useDark()
   const set = useSettings((s) => s.set)
   const signatures = useSettings((s) => s.signatures)
   const hasTrash = useStore(selectHasTrash)
   const folders = hasTrash ? allFolders : allFolders.filter((f) => f.kind !== 'junk' && f.kind !== 'trash')
-  const dark = theme === 'dark'
   const book = useContacts((s) => s.open)
   const openBook = () => useContacts.setState({ open: true })
   // 单次遍历按账号汇总未读数，避免渲染期对每个账号重复 filter 全量邮件
@@ -122,233 +111,140 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
     playScene('theme')
   }
   const write = () => sender && openCompose(buildCompose('new', sender, signatures[sender.id] ?? ''))
-  if (collapsed) {
-    const btn = (on: boolean) =>
-      `relative flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ${on ? 'bg-accent-soft' : 'hover:bg-hover'}`
-    return (
-      <aside style={{ width }} className="side col-anim flex shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden py-3 transition-[width] duration-200">
-        <button onClick={toggleSidebar} title="展开导航栏（Ctrl+B）" aria-label="展开导航栏" className={btn(false)}>
-          <Menu size={18} />
-        </button>
-        {accounts.length > 1 && (
-          <button onClick={() => setAccount(ALL_ACCOUNTS)} title={tip('全部账号', ALL_ACCOUNTS)} aria-label="全部账号" className={btn(accountId === ALL_ACCOUNTS)}>
-            <Unread count={unreadOf(ALL_ACCOUNTS)}><Layers size={18} /></Unread>
-          </button>
-        )}
-        {accounts.map((a) => (
-          <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} aria-label={a.address} className={btn(a.id === accountId)}>
-            <Unread count={unreadOf(a.id)}><Avatar name={a.name} size={28} /></Unread>
-          </button>
-        ))}
-        <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className={btn(false)}>
-          <Plus size={18} />
-        </button>
-        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="my-2 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-on-primary hover:opacity-90 disabled:opacity-40">
-          <PenSquare size={16} />
-        </button>
-        {folders.map(({ kind, label, icon: Icon }) => (
-          <button key={kind} onClick={() => setFolder(kind)} title={label} aria-label={label} className={btn(!book && folder === kind)}>
-            <span className={!book && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={18} /></span>
-            {kind === 'inbox' && unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-unread" />}
-          </button>
-        ))}
-        <button onClick={openBook} title="通讯录" aria-label="通讯录" className={btn(book)}>
-          <Users size={18} />
-        </button>
-        {openFollowUps > 0 && (
-          <button onClick={() => setFollowUpsOpen(true)} title={`待跟进（${openFollowUps} 项）`} aria-label="待跟进" className={btn(false)}>
-            <Unread count={dueFollowUps || openFollowUps}><AlarmClock size={18} /></Unread>
-          </button>
-        )}
-        {outboxCount > 0 && (
-          <button onClick={() => setOutboxOpen(true)} title={`待发箱与定时发送（${outboxCount} 封）`} aria-label="待发箱" className={btn(false)}>
-            <Unread count={outboxCount}><Clock size={18} /></Unread>
-          </button>
-        )}
-        <div className="flex-1" />
-        <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={btn(false)}>
-          <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
-        </button>
-        <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={btn(false)}>
-          <Settings size={17} />
-        </button>
-      </aside>
-    )
-  }
+
+  const wide = !collapsed
+  /** 名字相同的账号要靠地址区分 */
+  const twins = new Set(accounts.map((a) => a.name).filter((n, i, all) => all.indexOf(n) !== i))
+  const rows: { key: string; label: string; icon: ComponentType<{ size?: number; className?: string }>; run: () => void; count?: number; warn?: boolean; tip?: string }[] = [
+    ...folders.map((f) => ({ key: f.kind, label: f.label, icon: f.icon, run: () => setFolder(f.kind), count: f.kind === 'inbox' ? unread : 0 })),
+    { key: 'book', label: '通讯录', icon: Users, run: openBook },
+    { key: 'follow', label: '待跟进', icon: AlarmClock, run: () => setFollowUpsOpen(true), count: openFollowUps, warn: dueFollowUps > 0, tip: openFollowUps ? `待跟进（${openFollowUps} 项）` : undefined },
+    ...(outboxCount ? [{ key: 'outbox', label: '待发箱', icon: Clock, run: () => setOutboxOpen(true), count: outboxCount, tip: `待发箱与定时发送（${outboxCount} 封）` }] : []),
+  ]
+  const current = rows.findIndex((x) => (book ? x.key === 'book' : !activeLabelId && x.key === folder))
+  const accountRows = [...(accounts.length > 1 ? [{ id: ALL_ACCOUNTS, name: '全部账号', address: '统一收件箱' }] : []), ...accounts]
 
   return (
-    <aside style={{ width }} className="side col-anim relative isolate flex shrink-0 overflow-hidden transition-[width] duration-200">
-      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden whitespace-nowrap p-3">
-      {/* 与收起状态下的按钮在同一位置 */}
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          toggleSidebar()
-        }}
-        title="收起导航栏（Ctrl+B）"
-        aria-label="收起导航栏"
-        className="-ml-0.5 flex h-10 w-10 shrink-0 items-center justify-center self-start rounded-lg hover:bg-hover"
-      >
-        <Menu size={18} />
-      </button>
-      <button
-        onClick={write}
-        disabled={!sender}
-        className="flex shrink-0 items-center gap-3 rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary hover:opacity-90 disabled:opacity-40"
-      >
-        <PenSquare size={16} /> 写邮件
-      </button>
+    <aside style={{ width }} data-wide={wide} className="side col-anim transition-[width] duration-200">
+      <div className="side-scroll">
+        <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="new">
+          <PenSquare size={18} /> {wide && '写邮件'}
+        </button>
 
-      <div className="flex-1">
-        <nav className="space-y-0.5">
-          {folders.map(({ kind, label, icon: Icon }) => (
-            <button
-              key={kind}
-              onClick={() => setFolder(kind)}
-              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 ${!book && !activeLabelId && folder === kind ? 'bg-accent-soft font-semibold' : 'hover:bg-hover'}`}
-            >
-              <span className={!book && !activeLabelId && folder === kind ? `nav-icon nav-${kind}` : undefined}><Icon size={17} /></span>
-              <span className="flex-1 text-left">{label}</span>
-              {kind === 'inbox' && unread > 0 && (
-                <span className="text-xs font-semibold tabular-nums text-unread"><Morph text={String(unread)} /></span>
-              )}
+        <nav className="track">
+          <i aria-hidden="true" style={{ '--i': Math.max(0, current), opacity: current < 0 ? 0 : 1 } as CSSProperties} />
+          {rows.map(({ key, label, icon: Icon, run, count, warn, tip: hint }, i) => (
+            <button key={key} onClick={run} title={wide ? undefined : (hint ?? label)} aria-label={label} aria-current={i === current ? 'page' : undefined} className="nav">
+              <span className={i === current ? `nav-icon nav-${key}` : 'inline-flex'}>
+                <Icon size={17} className={warn ? 'text-danger' : undefined} />
+              </span>
+              {wide && <span>{label}</span>}
+              {!!count && (wide ? <em className={warn ? '!text-danger' : ''}><Morph text={short(count)} /></em> : <span className="pt" />)}
             </button>
           ))}
-          <button onClick={openBook} className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 ${book ? 'bg-accent-soft font-semibold' : 'hover:bg-hover'}`}>
-            <Users size={17} />
-            <span className="flex-1 text-left">通讯录</span>
-          </button>
-          <button onClick={() => setFollowUpsOpen(true)} className="no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-hover">
-            <AlarmClock size={17} className={dueFollowUps > 0 ? 'text-danger' : 'text-muted'} />
-            <span className="flex-1 text-left">待跟进</span>
-            {openFollowUps > 0 && (
-              <span className={`text-xs font-semibold tabular-nums ${dueFollowUps > 0 ? 'text-danger' : 'text-muted'}`}>{openFollowUps}</span>
-            )}
-          </button>
-          {outboxCount > 0 && (
-            <button onClick={() => setOutboxOpen(true)} className="no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 hover:bg-hover">
-              <Clock size={17} className="text-accent" />
-              <span className="flex-1 text-left">待发箱</span>
-              <span className="text-xs font-semibold tabular-nums text-unread">{outboxCount}</span>
-            </button>
-          )}
         </nav>
 
-        <div className="mb-1 mt-5 flex items-center px-3 text-xs text-muted">
-          <span className="flex-1">标签</span>
-          <button
-            onClick={() => setAddingLabel((v) => !v)}
-            title="新建标签"
-            aria-label="新建标签"
-            className="rounded p-0.5 hover:bg-hover hover:text-ink"
-          >
-            <Plus size={13} />
-          </button>
-        </div>
-        {addingLabel && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (!newLabelName.trim()) return
-              void saveLabel(newLabelName, newLabelColor).then((created) => {
-                if (created) {
-                  setNewLabelName('')
-                  setAddingLabel(false)
-                }
-              })
-            }}
-            className="mb-1.5 rounded-lg border border-line bg-panel p-2"
-          >
-            <input
-              autoFocus
-              value={newLabelName}
-              onChange={(e) => setNewLabelName(e.target.value)}
-              placeholder="输入标签名回车"
-              className="selectable w-full bg-transparent text-xs outline-none"
-            />
-            <div className="mt-1.5 flex items-center gap-1.5">
-              {labelColors.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setNewLabelColor(c)}
-                  className={`h-3.5 w-3.5 rounded-full ${newLabelColor === c ? 'ring-2 ring-ink ring-offset-1 ring-offset-panel' : ''}`}
-                  style={{ background: c }}
-                />
-              ))}
-              <button type="button" onClick={() => setAddingLabel(false)} className="ml-auto text-muted hover:text-ink">
-                <X size={12} />
+        {wide && (
+          <>
+            <div className="side-lab">
+              标签
+              <button onClick={() => setAddingLabel((v) => !v)} title="新建标签" aria-label="新建标签" className="flat">
+                <Plus size={13} />
               </button>
             </div>
-          </form>
+            {addingLabel && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (!newLabelName.trim()) return
+                  void saveLabel(newLabelName, newLabelColor).then((created) => {
+                    if (created) {
+                      setNewLabelName('')
+                      setAddingLabel(false)
+                    }
+                  })
+                }}
+                className="mb-1.5"
+              >
+                <input autoFocus value={newLabelName} onChange={(e) => setNewLabelName(e.target.value)} placeholder="标签名，回车保存" className="field field-sm selectable" />
+                <div className="flex items-center gap-2 px-2.5 pt-2">
+                  {labelColors.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setNewLabelColor(c)}
+                      aria-label={`颜色 ${c}`}
+                      aria-pressed={newLabelColor === c}
+                      className={`h-3.5 w-3.5 rounded-full ${newLabelColor === c ? 'ring-2 ring-ink ring-offset-2 ring-offset-bg' : ''}`}
+                      style={{ background: c }}
+                    />
+                  ))}
+                  <button type="button" onClick={() => setAddingLabel(false)} aria-label="取消新建标签" className="flat ml-auto !p-0.5">
+                    <X size={12} />
+                  </button>
+                </div>
+              </form>
+            )}
+            {labels.map((l) => {
+              const on = !book && activeLabelId === l.id
+              return (
+                <div key={l.id} className="group relative flex flex-none">
+                  <button onClick={() => setActiveLabel(activeLabelId === l.id ? null : l.id)} className={`acct ${on ? 'on' : ''}`}>
+                    <span className="bead ml-1 mr-0.5" style={{ background: l.color }} />
+                    <span className="truncate pr-4">{l.name}</span>
+                  </button>
+                  <button onClick={() => void deleteLabel(l.id)} title="删除标签" aria-label={`删除标签 ${l.name}`} className="flat warn invisible absolute right-1.5 top-1 group-hover:visible">
+                    <X size={12} />
+                  </button>
+                </div>
+              )
+            })}
+
+            <div className="side-lab">
+              账号
+              <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className="flat">
+                <Plus size={13} />
+              </button>
+            </div>
+            {accountRows.map((a) => (
+              <button key={a.id} onClick={() => setAccount(a.id)} title={tip(a.address, a.id)} className={`acct ${a.id === accountId ? 'on' : ''}`}>
+                <span className="truncate pl-1">{twins.has(a.name) ? a.address : a.name}</span>
+                <Count count={unreadOf(a.id)} />
+              </button>
+            ))}
+          </>
         )}
-        <div className="space-y-0.5">
-          {labels.map((l) => (
-            <div
-              key={l.id}
-              className={`group flex items-center rounded-lg pr-1 ${!book && activeLabelId === l.id ? 'bg-accent-soft font-semibold' : 'hover:bg-hover'}`}
-            >
-              <button
-                onClick={() => setActiveLabel(activeLabelId === l.id ? null : l.id)}
-                className="no-press flex min-w-0 flex-1 items-center gap-2.5 px-3 py-1.5 text-left text-sm"
-              >
-                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: l.color }} />
-                <span className="truncate">{l.name}</span>
-              </button>
-              <button
-                onClick={() => void deleteLabel(l.id)}
-                title="删除标签"
-                className="hidden rounded p-1 text-muted hover:text-danger group-hover:block"
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
-        </div>
 
-        <div className="mb-1 mt-5 px-3 text-xs text-muted">账号</div>
-        <div className="space-y-0.5">
-          {accounts.length > 1 && (
-            <button
-              onClick={() => setAccount(ALL_ACCOUNTS)}
-              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left ${accountId === ALL_ACCOUNTS ? 'bg-accent-soft' : 'hover:bg-hover'}`}
-            >
-              <Layers size={17} className="shrink-0" />
-              <span title="统一收件箱" className="truncate">全部账号</span>
-              <Count count={unreadOf(ALL_ACCOUNTS)} />
+        {!wide && (
+          <div className="mt-5 flex flex-none flex-col items-center gap-2.5">
+            {accountRows.map((a) => (
+              <button
+                key={a.id}
+                onClick={() => setAccount(a.id)}
+                title={tip(a.id === ALL_ACCOUNTS ? '全部账号' : a.address, a.id)}
+                aria-label={a.id === ALL_ACCOUNTS ? '全部账号' : a.address}
+                className={`relative rounded-full ${a.id === accountId ? 'raise p-1' : 'p-1'}`}
+              >
+                {a.id === ALL_ACCOUNTS ? <span className="mk h-7 w-7"><Layers size={14} /></span> : <Avatar name={a.name} size={28} />}
+                {unreadOf(a.id) > 0 && <span aria-label={`${unreadOf(a.id)} 封未读`} className="unread-badge pt !right-0.5 !top-0.5" />}
+              </button>
+            ))}
+            <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className="flat !p-2">
+              <Plus size={16} />
             </button>
-          )}
-          {accounts.map((a) => (
-            <button
-              key={a.id}
-              onClick={() => setAccount(a.id)}
-              className={`no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left ${a.id === accountId ? 'bg-accent-soft' : 'hover:bg-hover'}`}
-            >
-              <div className="min-w-0">
-                <div className="truncate">{a.name}</div>
-                <div title={a.address} className="truncate text-xs text-muted">{a.address}</div>
-              </div>
-              <Count count={unreadOf(a.id)} />
-            </button>
-          ))}
-          <button onClick={() => setAddAccount(true)} className="no-press flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-muted hover:bg-hover">
-            <Plus size={17} /> 添加邮箱
+          </div>
+        )}
+      </div>
+
+      <div className="side-foot">
+        <div className={wide ? 'cap' : 'flex flex-col gap-2.5'}>
+          <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={wide ? '' : 'rb'}>
+            <span key={String(dark)} className="theme-icon">{dark ? <Sun size={16} /> : <Moon size={16} />}</span>
+          </button>
+          <button onClick={() => setSettings(true)} title="设置" aria-label="设置" className={wide ? '' : 'rb'}>
+            <Settings size={16} />
           </button>
         </div>
-      </div>
-
-      <div className="flex gap-1">
-        <button
-          onClick={switchTheme}
-          title={dark ? '切换到浅色' : '切换到深色'}
-          className="rounded-lg p-2 text-muted hover:bg-hover"
-        >
-          <span key={theme} className="theme-icon">{dark ? <Sun size={17} /> : <Moon size={17} />}</span>
-        </button>
-        <button onClick={() => setSettings(true)} className="flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-muted hover:bg-hover">
-          <Settings size={17} /> 设置
-        </button>
-      </div>
       </div>
       <SidebarScene />
     </aside>

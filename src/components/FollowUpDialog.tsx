@@ -2,6 +2,7 @@ import { AlarmClock, Check, CheckCircle2, ExternalLink, Trash2, X } from 'lucide
 import { mailId } from '../api'
 import { usePresence } from '../presence'
 import { useStore } from '../store'
+import { Scrim } from './Scrim'
 
 function formatDue(ts: number) {
   const d = new Date(ts)
@@ -16,30 +17,30 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
   const remove = useStore((s) => s.removeFollowUp)
 
   const badge = (status: string, dueAt: number) => {
-    if (status === 'due') return <span className="rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-semibold text-danger">已到期</span>
-    if (status === 'replied') return <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">对方已回复</span>
-    if (status === 'done') return <span className="rounded-full bg-hover px-2 py-0.5 text-[11px] text-muted">已处理</span>
-    return <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent">提醒：{formatDue(dueAt)}</span>
+    if (status === 'due') return <span className="chip !font-semibold !text-danger">已到期</span>
+    if (status === 'replied') return <span className="chip"><Check size={11} /> 对方已回复</span>
+    if (status === 'done') return <span className="chip">已处理</span>
+    return <span className="chip !text-accent">提醒：{formatDue(dueAt)}</span>
   }
 
   return (
-    <div onClick={onClose} className={`fade fixed inset-0 z-20 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm ${closing ? 'closing' : ''}`}>
+    <Scrim closing={closing} onClose={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label="待跟进与等回复"
         onClick={(e) => e.stopPropagation()}
-        className="pop flex max-h-[80vh] w-[580px] max-w-full flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
+        className="pop float relative flex max-h-full w-[600px] max-w-full flex-col rounded-[30px] p-5"
       >
-        <div className="flex items-center gap-2 border-b border-line px-5 py-3.5">
-          <AlarmClock size={17} className="text-accent" />
-          <h2 className="flex-1 text-base font-bold">待跟进与等回复（{followUps.length}）</h2>
-          <button onClick={onClose} aria-label="关闭" className="rounded p-1 text-muted hover:bg-hover hover:text-ink">
-            <X size={18} />
+        <div className="flex items-center gap-2.5 pb-4 pl-2">
+          <AlarmClock size={18} className="text-primary" />
+          <h2 className="flex-1 text-lg font-semibold">待跟进与等回复（{followUps.length}）</h2>
+          <button onClick={onClose} aria-label="关闭" className="rb sm">
+            <X size={16} />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="well min-h-0 flex-1 overflow-y-auto rounded-[22px] p-3.5">
           {followUps.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted">
               暂无跟进提醒。在任意邮件顶部点“跟进提醒”图标，到点会自动弹窗提示，对方回复后自动标为已回复。
@@ -52,7 +53,7 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
                 return (
                   <div
                     key={`${f.account_id}|${f.message_id}`}
-                    className={`rounded-xl border p-3.5 ${f.status === 'due' ? 'border-danger/40 bg-danger/5' : 'border-line bg-bg/40'}`}
+                    className="raise rounded-[18px] p-4"
                   >
                     <div className="flex items-start gap-2">
                       <div className="min-w-0 flex-1">
@@ -72,7 +73,7 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
                             openMail(id)
                           }}
                           title="打开这封邮件"
-                          className="rounded-lg p-1.5 text-accent hover:bg-accent-soft"
+                          className="flat !text-accent"
                         >
                           <ExternalLink size={15} />
                         </button>
@@ -80,7 +81,7 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
                           <button
                             onClick={() => void updateStatus(f.account_id, f.message_id, 'done')}
                             title="标记已处理"
-                            className="rounded-lg p-1.5 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+                            className="flat"
                           >
                             <Check size={15} />
                           </button>
@@ -88,7 +89,7 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
                         <button
                           onClick={() => void remove(f.account_id, f.message_id)}
                           title="删除提醒"
-                          className="rounded-lg p-1.5 text-muted hover:bg-danger/10 hover:text-danger"
+                          className="flat warn"
                         >
                           <Trash2 size={15} />
                         </button>
@@ -100,12 +101,12 @@ function FollowUpDialogInner({ closing, onClose }: { closing: boolean; onClose: 
             </div>
           )}
         </div>
-        <div className="flex items-center gap-1.5 border-t border-line px-5 py-2.5 text-xs text-muted">
-          <CheckCircle2 size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <div className="flex items-center gap-1.5 px-2 pt-4 text-xs text-muted">
+          <CheckCircle2 size={13} className="shrink-0" />
           收到同会话的新回复时，对应的等回复提醒会自动标记为“对方已回复”。
         </div>
       </div>
-    </div>
+    </Scrim>
   )
 }
 
