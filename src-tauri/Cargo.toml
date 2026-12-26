@@ -1,6 +1,6 @@
 [package]
 name = "penguin-mail"
-version = "0.5.1"
+version = "0.6.0"
 description = "Penguin Mail - IMAP/SMTP desktop mail client"
 authors = ["Penguin Mail"]
 license = "MIT"
