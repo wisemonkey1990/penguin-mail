@@ -125,12 +125,15 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
   const accountRows = [...(accounts.length > 1 ? [{ id: ALL_ACCOUNTS, name: '全部账号', address: '统一收件箱' }] : []), ...accounts]
 
   return (
-    <aside style={{ width }} data-wide={wide} className="side col-anim transition-[width] duration-200">
-      <div className="side-scroll">
+    <aside style={{ width, '--n': rows.length, '--m': accountRows.length } as CSSProperties} data-wide={wide} className="side col-anim transition-[width] duration-200">
+      {/* 写邮件固定在顶部，窗口再矮也不会被滚走 */}
+      <div className="side-top">
         <button onClick={write} disabled={!sender} title="写邮件（C）" aria-label="写邮件" className="new">
           <PenSquare size={18} /> {wide && '写邮件'}
         </button>
+      </div>
 
+      <div className="side-scroll">
         <nav className="track">
           <i aria-hidden="true" style={{ '--i': Math.max(0, current), opacity: current < 0 ? 0 : 1 } as CSSProperties} />
           {rows.map(({ key, label, icon: Icon, run, count, warn, tip: hint }, i) => (
@@ -216,20 +219,20 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
         )}
 
         {!wide && (
-          <div className="mt-5 flex flex-none flex-col items-center gap-2.5">
+          <div className="rail-accts">
             {accountRows.map((a) => (
               <button
                 key={a.id}
                 onClick={() => setAccount(a.id)}
                 title={tip(a.id === ALL_ACCOUNTS ? '全部账号' : a.address, a.id)}
                 aria-label={a.id === ALL_ACCOUNTS ? '全部账号' : a.address}
-                className={`relative rounded-full ${a.id === accountId ? 'raise p-1' : 'p-1'}`}
+                className={`rail-acct ${a.id === accountId ? 'raise' : ''}`}
               >
-                {a.id === ALL_ACCOUNTS ? <span className="mk h-7 w-7"><Layers size={14} /></span> : <Avatar name={a.name} size={28} />}
+                {a.id === ALL_ACCOUNTS ? <span className="mk"><Layers size={14} /></span> : <Avatar name={a.name} size={28} />}
                 {unreadOf(a.id) > 0 && <span aria-label={`${unreadOf(a.id)} 封未读`} className="unread-badge pt !right-0.5 !top-0.5" />}
               </button>
             ))}
-            <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className="flat !p-2">
+            <button onClick={() => setAddAccount(true)} title="添加邮箱" aria-label="添加邮箱" className="flat">
               <Plus size={16} />
             </button>
           </div>
@@ -237,7 +240,7 @@ export function Sidebar({ width, collapsed }: { width: number; collapsed: boolea
       </div>
 
       <div className="side-foot">
-        <div className={wide ? 'cap' : 'flex flex-col gap-2.5'}>
+        <div className={wide ? 'cap' : 'rail-foot'}>
           <button onClick={switchTheme} title={dark ? '切换到浅色' : '切换到深色'} aria-label="切换明暗主题" className={wide ? '' : 'rb'}>
             <span key={String(dark)} className="theme-icon">{dark ? <Sun size={16} /> : <Moon size={16} />}</span>
           </button>

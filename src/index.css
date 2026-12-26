@@ -279,13 +279,14 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
 
 /* ===== 导航栏 ===== */
 .side { position: relative; isolation: isolate; display: flex; flex: none; flex-direction: column; }
+.side-top { display: flex; flex: none; justify-content: center; padding-top: 12px; }
 /* 往右多让出一截，凸起的影子才不会被裁掉 */
-.side-scroll { display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; overflow: hidden auto; padding: 12px 0; scrollbar-width: none; mask-image: linear-gradient(#000 calc(100% - 22px), transparent); }
+.side-scroll { --fade: 22px; display: flex; min-height: 0; flex: 1; flex-direction: column; align-items: center; overflow: hidden auto; padding: 18px 0 12px; scrollbar-width: none; mask-image: linear-gradient(transparent, #000 10px calc(100% - var(--fade)), transparent); }
 .new { display: flex; width: 48px; height: 48px; flex: none; align-items: center; justify-content: center; gap: 10px; border-radius: 50%; background: var(--face); box-shadow: var(--rm); font-weight: 600; }
 .new:active:not(:disabled) { background: var(--pit); box-shadow: var(--ps); }
 .new:disabled { opacity: .5; }
 .new svg { color: var(--ai); }
-.track { --nav: 38px; position: relative; flex: none; margin-top: 18px; border-radius: 25px; background: var(--pit); padding: 6px; box-shadow: var(--pl); }
+.track { --nav: 38px; position: relative; flex: none; border-radius: 25px; background: var(--pit); padding: 6px; box-shadow: var(--pl); }
 .track > i { position: absolute; top: 6px; right: 6px; left: 6px; height: var(--nav); border-radius: 19px; background: var(--face); box-shadow: var(--rs); transform: translateY(calc(var(--i) * var(--nav))); transition: transform 440ms var(--snap), opacity 150ms; }
 .nav { position: relative; display: flex; width: var(--nav); height: var(--nav); align-items: center; justify-content: center; gap: 11px; border-radius: 19px; color: var(--ink2); }
 .nav:hover { color: var(--ink); }
@@ -297,13 +298,31 @@ body.resizing .col-anim, body.window-resizing .col-anim { transition: none; }
 .acct { position: relative; display: flex; width: 100%; height: 30px; flex: none; align-items: center; gap: 9px; border-radius: 15px; padding: 0 13px; color: var(--ink2); text-align: left; }
 .acct:hover { color: var(--ink); }
 .acct.on { background: var(--face); box-shadow: var(--rs); color: var(--ink); font-weight: 600; }
-.side[data-wide="true"] .side-scroll { align-items: stretch; margin-right: -14px; padding: 12px 26px 12px 18px; }
-.side[data-wide="true"] .new { width: auto; height: 46px; border-radius: 23px; }
+.side[data-wide="true"] .side-top { padding: 12px 12px 0 18px; }
+.side[data-wide="true"] .side-scroll { align-items: stretch; margin-right: -14px; padding: 18px 26px 12px 18px; }
+.side[data-wide="true"] .new { width: 100%; height: 46px; border-radius: 23px; }
 .side[data-wide="true"] .track { --nav: 35px; border-radius: 23px; }
 .side[data-wide="true"] .track > i { border-radius: 17px; }
 .side[data-wide="true"] .nav { width: 100%; justify-content: flex-start; padding: 0 13px; }
 .side-foot { display: flex; flex: none; justify-content: center; padding: 6px 0 24px; }
 .side[data-wide="true"] .side-foot { justify-content: flex-start; padding-left: 18px; }
+.rail-accts { display: flex; flex: none; flex-direction: column; align-items: center; }
+.rail-acct { position: relative; display: grid; place-items: center; border-radius: 50%; }
+.rail-foot { display: flex; flex-direction: column; }
+/* 收起时按窗口高度连续收紧：--s 从 0（最紧）到 1px（最松），--n 是文件夹数，--m 是账号数。
+   212 + 30n + 31m 是最紧时的总高，54 + 8n + 15m 是最松时多出来的部分，改下面任何一个尺寸都要一起改 */
+.side[data-wide="false"] { container-type: size; --s: clamp(0px, (100cqh - (212px + 30px * var(--n) + 31px * var(--m))) / (54 + 8 * var(--n) + 15 * var(--m)), 1px); }
+.side[data-wide="false"] .new { width: calc(40px + 8 * var(--s)); height: calc(40px + 8 * var(--s)); }
+.side[data-wide="false"] .side-scroll { --fade: 8px; padding: calc(12px + 6 * var(--s)) 0 calc(8px + 4 * var(--s)); }
+.side[data-wide="false"] .track { --nav: calc(30px + 8 * var(--s)); }
+.side[data-wide="false"] .nav { width: 38px; }
+.rail-accts { gap: calc(3px + 7 * var(--s)); padding-top: calc(10px + 10 * var(--s)); }
+.rail-acct { width: calc(28px + 8 * var(--s)); height: calc(28px + 8 * var(--s)); }
+.rail-acct .mk { width: calc(22px + 6 * var(--s)) !important; height: calc(22px + 6 * var(--s)) !important; }
+.rail-accts > .flat { padding: calc(6px + 2 * var(--s)); }
+.rail-foot { gap: calc(6px + 4 * var(--s)); }
+.rail-foot .rb { width: calc(32px + 4 * var(--s)); height: calc(32px + 4 * var(--s)); }
+.side[data-wide="false"] .side-foot { padding-bottom: calc(14px + 10 * var(--s)); }
 
 /* ===== 邮件列表 ===== */
 .list { display: flex; min-width: 0; min-height: 0; flex: none; flex-direction: column; padding: 10px 6px 22px 2px; }
