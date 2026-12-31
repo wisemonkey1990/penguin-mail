@@ -3,9 +3,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as api from '../api'
 import { textToHtml } from '../compose'
 import { useContacts } from '../contacts'
+import { enqueue } from '../pending'
 import { usePresence } from '../presence'
-import { pickSender, queueSend } from '../send'
-import { useSettingsTab } from '../settings'
+import { playScene } from '../scene'
+import { useSettings, useSettingsTab } from '../settings'
 import { useStore } from '../store'
 import { renderTemplate, useTemplates, type MailTemplate } from '../templates'
 import type { ComposeInit } from '../types'
@@ -93,15 +94,17 @@ function ChipInput({
   }, [text, contacts, chips])
 
   return (
-    <div className="dent relative flex min-h-10 flex-wrap items-center gap-1.5 rounded-[20px] py-1.5 pl-[18px] pr-4">
+    <div className="relative flex flex-wrap items-center gap-1.5 border-b border-line px-4 py-2">
       <span className="w-12 text-muted">{label}</span>
       {chips.map((c) => (
         <span
           key={c}
-          className={`raise flex h-[26px] items-center gap-1.5 rounded-full pl-3 pr-2 text-[12.5px] ${EMAIL.test(c) ? '' : 'text-danger'}`}
+          className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs ${
+            EMAIL.test(c) ? 'bg-accent-soft text-accent' : 'bg-danger/10 text-danger'
+          }`}
         >
           {c}
-          <button onClick={() => setChips(chips.filter((x) => x !== c))} aria-label={`去掉 ${c}`} className="text-muted hover:text-ink">
+          <button onClick={() => setChips(chips.filter((x) => x !== c))}>
             <X size={12} />
           </button>
         </span>
@@ -121,11 +124,11 @@ function ChipInput({
         className="selectable min-w-32 flex-1 bg-transparent py-0.5 outline-none"
       />
       {hints.length > 0 && (
-        <div className="menu float-in absolute left-16 top-full z-10 mt-1.5 w-72">
+        <div className="float-in absolute left-16 top-full z-10 w-72 rounded-lg border border-line bg-panel py-1 shadow-lg">
           {hints.map((h) => (
-            <button key={h.email} onMouseDown={(e) => { e.preventDefault(); commit(h.email) }} className="menu-item">
-              {h.name && <span className="shrink-0 font-medium">{h.name}</span>}
-              <span className={`truncate ${h.name ? 'text-muted' : ''}`}>{h.email}</span>
+            <button key={h.email} onMouseDown={(e) => { e.preventDefault(); commit(h.email) }} className="block w-full truncate px-3 py-1.5 text-left hover:bg-hover">
+              {h.name && <span className="mr-2 font-medium">{h.name}</span>}
+              <span className={h.name ? 'text-muted' : ''}>{h.email}</span>
             </button>
           ))}
         </div>
@@ -178,7 +181,9 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
       (list) => {
         if (!alive) return
         setSenders(list)
-        setFrom((f) => pickSender(list, f))
+        // 用 name+tag@ 这类地址收到的信，用去掉标签后的地址回复；都对不上就用主地址
+        const same = (x: string) => list.find((a) => a.toLowerCase() === x.toLowerCase())
+        setFrom((f) => same(f) ?? same(f.replace(/\+[^@]*@/, '@')) ?? list[0] ?? f)
       },
       () => {}, // 读不到就用当前地址，发信时服务器会再检查
     )
@@ -226,8 +231,6 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
     return () => window.removeEventListener('resize', onResize)
   }, [])
   const drag = useRef<{ px: number; py: number; x: number; y: number } | null>(null)
-  /** 正在拖右下角：起点和当时的大小 */
-  const grab = useRef<{ px: number; py: number; w: number; h: number } | null>(null)
   const editor = useRef<HTMLDivElement>(null)
   const range = useRef<Range | null>(null)
   const saved = useRef(0)
@@ -459,11 +462,28 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
       from,
       error: undefined,
     }
+    const delay = useSettings.getState().sendDelay
     closeCompose()
-    queueSend(init.accountId, out, again)
+    enqueue('正在发送…', delay * 1000, {
+      undo: () => useStore.getState().openCompose(again),
+      commit: async () => {
+        const s = useStore.getState()
+        try {
+          if (api.isTauri) await api.sendMail(init.accountId, out)
+        } catch (e) {
+          s.showToast('发送失败，邮件已重新打开')
+          s.openCompose({ ...again, error: String(e) })
+          return false
+        }
+        s.showToast('邮件已发送')
+        playScene('send')
+        setTimeout(() => void useStore.getState().sync(), 3000)
+        return true
+      },
+    })
   }
 
-  const tool = 'flat !p-[7px]'
+  const tool = 'rounded p-1.5 text-muted hover:bg-hover hover:text-ink'
   const keep = (e: React.MouseEvent) => e.preventDefault() // 点工具栏时不要让编辑区失焦
 
   return (
@@ -472,7 +492,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
       <div
         ref={box}
         style={{ left: pos.x, top: pos.y, width: size.w, height: size.h }}
-        className={`pop float pointer-events-auto absolute flex max-h-full max-w-full origin-bottom-right flex-col gap-2.5 px-5 pb-4 pt-3 ${size.w >= window.innerWidth ? '' : 'rounded-[28px]'}`}
+        className="pop origin-bottom-right pointer-events-auto absolute flex min-h-[min(380px,100%)] min-w-[min(480px,100%)] max-h-full max-w-full resize flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl"
         onKeyDown={(e) => {
           if (e.ctrlKey && e.key === 'Enter' && !e.defaultPrevented) {
             e.preventDefault()
@@ -486,7 +506,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
         }}
       >
         <div
-          className="-mx-5 -mt-3 flex cursor-move touch-none select-none items-center justify-between pb-0.5 pl-7 pr-5 pt-4"
+          className="flex cursor-move touch-none select-none items-center justify-between border-b border-line px-4 py-3"
           title="拖动标题栏移动窗口，拖动右下角调整大小"
           onPointerDown={(e) => {
             if ((e.target as HTMLElement).closest('button')) return
@@ -508,32 +528,32 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
           }}
         >
           <span className="flex min-w-0 items-center font-semibold">
-            <span className="shrink-0 text-lg">写邮件</span>
-            <span className="ml-3 shrink-0 text-[13px] font-normal text-muted">发件人：</span>
+            <span className="shrink-0">写邮件</span>
+            <span className="ml-3 shrink-0 text-xs font-normal text-muted">发件人：</span>
             {senders.length > 1 ? (
               <select
                 aria-label="发件地址"
                 value={from}
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => { setFrom(e.target.value); mark() }}
-                className="min-w-0 cursor-pointer truncate rounded-lg bg-transparent py-0.5 text-[13px] font-normal text-muted outline-none hover:bg-hover"
+                className="min-w-0 cursor-pointer truncate rounded bg-transparent py-0.5 text-xs font-normal text-muted outline-none hover:bg-hover"
               >
-                {senders.map((a) => <option key={a} value={a}>{a}</option>)}
+                {senders.map((a) => <option key={a} value={a} className="bg-panel text-ink">{a}</option>)}
               </select>
             ) : (
-              <span className="truncate text-[13px] font-normal text-muted">{cloud ? from : account?.address}</span>
+              <span className="truncate text-xs font-normal text-muted">{cloud ? from : account?.address}</span>
             )}
           </span>
-          <button onClick={() => void close()} className="rb sm" title="关闭（自动存为草稿）" aria-label="关闭写信窗">
-            <X size={16} />
+          <button onClick={() => void close()} className="rounded p-1 hover:bg-hover" title="关闭（自动存为草稿）">
+            <X size={18} />
           </button>
         </div>
 
-        <div className="selectable flex flex-none flex-col gap-2.5 text-sm">
+        <div className="selectable text-sm">
           <div className="relative">
             <ChipInput label="收件人" chips={to} setChips={(c) => { setTo(c); mark() }} contacts={contacts} />
             {!showCc && (
-              <button onClick={() => setShowCc(true)} className="absolute right-4 top-[11px] text-xs font-medium text-accent hover:underline">
+              <button onClick={() => setShowCc(true)} className="absolute right-4 top-2.5 text-xs text-accent">
                 抄送/密送
               </button>
             )}
@@ -544,7 +564,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               <ChipInput label="密送" chips={bcc} setChips={(c) => { setBcc(c); mark() }} contacts={contacts} />
             </>
           )}
-          <div className="dent flex h-10 items-center gap-1.5 rounded-[20px] pl-[18px] pr-4">
+          <div className="flex items-center gap-1.5 border-b border-line px-4 py-2">
             <span className="w-12 text-muted">主题</span>
             <input
               value={subject}
@@ -554,7 +574,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
           </div>
         </div>
 
-        <div className="-my-0.5 flex flex-none flex-wrap items-center gap-0.5 px-1.5">
+        <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-3 py-1.5">
           {!plain && (
             <>
               <button className={tool} onMouseDown={keep} onClick={() => exec('bold')} title="加粗"><Bold size={16} /></button>
@@ -578,8 +598,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                 <input type="file" accept="image/*" hidden onChange={(e) => e.target.files?.[0] && void insertImage(e.target.files[0])} />
               </label>
               <select
-                aria-label="字号"
-                className="ml-1 cursor-pointer rounded-[10px] bg-transparent px-1.5 py-1.5 text-xs text-muted outline-none hover:bg-hover hover:text-ink"
+                className="ml-1 rounded bg-transparent px-1 py-1 text-xs text-muted outline-none hover:bg-hover"
                 defaultValue="3"
                 onChange={(e) => exec('fontSize', e.target.value)}
               >
@@ -595,12 +614,12 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               onMouseDown={keep}
               onClick={() => setTplOpen((v) => !v)}
               title="插入常用写信模板"
-              className={`flex items-center gap-1 rounded-[10px] px-2 py-1.5 text-xs hover:bg-hover hover:text-ink ${tplOpen ? 'text-ink' : 'text-muted'}`}
+              className={`flex items-center gap-1 rounded px-2 py-1 text-xs ${tplOpen ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover hover:text-ink'}`}
             >
               <FileText size={14} /> 模板
             </button>
             {tplOpen && (
-              <div className="menu float-in absolute right-0 top-full z-20 mt-1.5 w-64">
+              <div className="float-in absolute right-0 top-full z-20 mt-1 w-60 rounded-xl border border-line bg-panel py-1 shadow-xl">
                 {templates.length === 0 ? (
                   <div className="px-3 py-2 text-xs text-muted">还没有模板</div>
                 ) : (
@@ -610,12 +629,10 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                       type="button"
                       onMouseDown={keep}
                       onClick={() => applyTemplate(t)}
-                      className="menu-item"
+                      className="block w-full px-3 py-1.5 text-left hover:bg-hover"
                     >
-                      <span className="min-w-0">
-                        <span className="block truncate font-medium">{t.name}</span>
-                        <span className="block truncate text-[11.5px] text-muted">{t.body.replace(/\s+/g, ' ')}</span>
-                      </span>
+                      <div className="truncate text-xs font-medium">{t.name}</div>
+                      <div className="truncate text-[11px] text-muted">{t.body.replace(/\s+/g, ' ')}</div>
                     </button>
                   ))
                 )}
@@ -627,7 +644,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                       useSettingsTab.setState({ tab: 'signature' })
                       useStore.getState().setSettings(true)
                     }}
-                    className="menu-item font-medium text-accent"
+                    className="block w-full px-3 py-1.5 text-left text-xs text-accent hover:bg-hover"
                   >
                     管理写信模板…
                   </button>
@@ -638,22 +655,21 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               <Paperclip size={16} />
               <input type="file" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
             </label>
-            <button onClick={togglePlain} className="rounded-[10px] px-2 py-1.5 text-xs text-muted hover:bg-hover hover:text-ink">
+            <button onClick={togglePlain} className="rounded px-2 py-1 text-xs text-muted hover:bg-hover">
               {plain ? '切换为富文本' : '切换为纯文本'}
             </button>
           </div>
         </div>
 
         {linkOpen && (
-          <div className="float-in flex flex-none items-center gap-2.5 text-sm">
+          <div className="float-in flex items-center gap-2 border-b border-line px-4 py-2 text-sm">
             <input
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
-              aria-label="链接地址"
-              className="field selectable min-w-0 flex-1"
+              className="selectable flex-1 rounded border border-line bg-transparent px-2 py-1 outline-none"
             />
             <button
-              className="btn btn-go"
+              className="rounded bg-primary px-3 py-1 text-on-primary"
               onClick={() => {
                 const sel = window.getSelection()
                 if (range.current && sel) {
@@ -674,8 +690,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
             value={plainText}
             onPaste={handlePaste}
             onChange={(e) => { setPlainText(e.target.value); mark() }}
-            aria-label="正文"
-            className="well selectable min-h-0 flex-1 resize-none rounded-[22px] px-5 py-4 text-[15px] leading-7 outline-none"
+            className="selectable flex-1 resize-none bg-transparent p-4 text-sm leading-7 outline-none"
           />
         ) : (
           <div
@@ -684,24 +699,23 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
             suppressContentEditableWarning
             onPaste={handlePaste}
             onInput={mark}
-            aria-label="正文"
-            className="well selectable min-h-0 flex-1 overflow-y-auto rounded-[22px] px-5 py-4 text-[15px] leading-7 outline-none"
+            className="selectable flex-1 overflow-y-auto p-4 text-sm leading-7 outline-none"
           />
         )}
 
         {atts.length > 0 && (
-          <div className="flex max-h-24 flex-none flex-wrap gap-2.5 overflow-y-auto p-1">
+          <div className="flex flex-wrap gap-2 border-t border-line px-4 py-2">
             {atts.map((a, i) => (
-              <span key={i} className="raise flex h-7 items-center gap-1.5 rounded-full px-3 text-xs">
+              <span key={i} className="flex items-center gap-1.5 rounded-lg bg-hover px-2.5 py-1 text-xs">
                 <Paperclip size={12} /> {a.name} <span className="text-muted">{fmt(a.size)}</span>
-                <button onClick={() => { setAtts(atts.filter((_, j) => j !== i)); mark() }} aria-label={`去掉附件 ${a.name}`} className="text-muted hover:text-ink"><X size={12} /></button>
+                <button onClick={() => { setAtts(atts.filter((_, j) => j !== i)); mark() }}><X size={12} /></button>
               </span>
             ))}
           </div>
         )}
 
         {error && (
-          <div className="flex flex-none flex-wrap items-center gap-2 rounded-[16px] bg-danger/10 px-4 py-2 text-xs text-danger">
+          <div className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-danger/10 p-2 text-xs text-danger">
             <span className="min-w-0 flex-1">{error}</span>
             {api.isTauri && to.length > 0 && (
               <button
@@ -709,7 +723,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                   await useStore.getState().saveToOutbox(init.draftId, init.accountId, buildOut(), error)
                   closeCompose()
                 }}
-                className="btn btn-sm text-ink"
+                className="shrink-0 rounded-md bg-panel px-2.5 py-1 font-medium text-ink shadow-xs hover:bg-hover"
               >
                 存入待发箱（联网自动发）
               </button>
@@ -717,12 +731,12 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
           </div>
         )}
 
-        <div className="relative flex flex-none items-center gap-3 pt-0.5">
-          <div className="flex items-center gap-2.5">
+        <div className="relative flex items-center gap-2 border-t border-line p-3">
+          <div className="flex items-stretch">
             <button
               onClick={send}
               title="发送（Ctrl+Enter）"
-              className="btn btn-go !h-[42px] !rounded-[21px] !px-6"
+              className="flex items-center gap-1.5 rounded-l-lg bg-primary px-4 py-2 font-medium text-on-primary"
             >
               <Send size={15} /> 发送
             </button>
@@ -738,17 +752,17 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
               }}
               title="定时发送"
               aria-label="定时发送"
-              className="rb !h-[42px] !w-[42px]"
+              className="flex items-center rounded-r-lg border-l border-on-primary/20 bg-primary px-2.5 text-on-primary hover:brightness-110"
             >
-              <Clock size={16} />
+              <Clock size={15} />
             </button>
           </div>
 
           {scheduleOpen && (
-            <div className="menu float-in absolute bottom-full left-0 z-20 mb-2.5 w-72 !origin-bottom-left !p-3">
+            <div className="float-in absolute bottom-full left-3 z-20 mb-2 w-72 rounded-xl border border-line bg-panel p-3 shadow-2xl">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold">
-                <CalendarClock size={14} className="ml-1 text-primary" /> 定时发送
-                <button onClick={() => setScheduleOpen(false)} aria-label="关闭定时发送" className="flat ml-auto !p-1">
+                <CalendarClock size={14} className="text-accent" /> 定时发送
+                <button onClick={() => setScheduleOpen(false)} className="ml-auto rounded p-0.5 text-muted hover:bg-hover">
                   <X size={13} />
                 </button>
               </div>
@@ -758,22 +772,21 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                     key={p.label}
                     type="button"
                     onClick={() => void scheduleSendAt(p.ts)}
-                    className="menu-item !justify-between"
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-hover"
                   >
                     <span className="font-medium">{p.label}</span>
-                    <span className="mo text-xs text-muted">{p.sub}</span>
+                    <span className="tabular-nums text-muted">{p.sub}</span>
                   </button>
                 ))}
               </div>
               <div className="mt-2 border-t border-line pt-2">
-                <div className="menu-head">自定义时间</div>
+                <label className="mb-1 block text-[11px] text-muted">自定义时间</label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="datetime-local"
                     value={customTime}
                     onChange={(e) => setCustomTime(e.target.value)}
-                    aria-label="自定义时间"
-                    className="field field-sm selectable min-w-0 flex-1"
+                    className="selectable min-w-0 flex-1 rounded-lg border border-line bg-transparent px-2 py-1 text-xs outline-none focus:border-accent"
                   />
                   <button
                     type="button"
@@ -782,7 +795,7 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
                       if (Number.isNaN(ts)) return setError('请选择有效的定时发送时间')
                       void scheduleSendAt(ts)
                     }}
-                    className="btn btn-go btn-sm"
+                    className="shrink-0 rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-on-primary"
                   >
                     排程
                   </button>
@@ -791,27 +804,8 @@ function ComposeWindow({ init, closing }: { init: ComposeInit; closing: boolean 
             </div>
           )}
 
-          <span className="truncate text-xs text-muted">{savedAt ? `草稿已自动保存 ${savedAt}` : '停止输入 3 秒后自动保存草稿'}{cloud && '（仅本机）'}</span>
+          <span className="ml-1 truncate text-xs text-muted">{savedAt ? `草稿已自动保存 ${savedAt}` : '停止输入 3 秒后自动保存草稿'}{cloud && '（仅本机）'}</span>
         </div>
-        {size.w < window.innerWidth && (
-          <div
-            className="resize-grip"
-            title="拖动调整大小"
-            onPointerDown={(e) => {
-              e.currentTarget.setPointerCapture(e.pointerId)
-              grab.current = { px: e.clientX, py: e.clientY, ...size }
-            }}
-            onPointerMove={(e) => {
-              const g = grab.current
-              if (!g) return
-              const fit = (v: number, min: number, max: number) => Math.min(Math.max(v, Math.min(min, max)), max)
-              const w = fit(g.w + e.clientX - g.px, 480, window.innerWidth - pos.x)
-              const h = fit(g.h + e.clientY - g.py, 380, window.innerHeight - pos.y)
-              setBox((b) => ({ ...b, size: { w, h } }))
-            }}
-            onLostPointerCapture={() => (grab.current = null)}
-          />
-        )}
       </div>
     </div>
   )

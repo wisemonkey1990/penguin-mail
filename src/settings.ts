@@ -1,16 +1,14 @@
-import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { isTauri, setCloseToTray } from './api'
-import { paletteId } from './themes'
+import { applyPalette } from './themes'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type Density = 'comfortable' | 'compact'
 
 interface Settings {
   theme: ThemeMode
-  /** 浅色和深色各选一套配色，见 themes.ts */
+  /** 配色方案，见 themes.json */
   palette: string
-  paletteDark: string
   /** 邮件列表里显示发件人头像 */
   avatars: boolean
   /** 窗口够宽时在阅读区右侧显示联系人栏 */
@@ -45,16 +43,17 @@ interface Settings {
 
 const KEY = 'penguin-mail.settings'
 
-/** 界面换代时 +1，旧设置里过时的几项回到新默认值 */
-const VERSION = 2
+/** 0.6.x 的改版界面用版本 2 保存了另一套配色、栏宽和联系人栏设置；回到旧界面时把这几项认出来 */
+const REDESIGN_VERSION = 2
+/** 旧界面自己的版本号，写进保存的设置里 */
+const VERSION = 3
 
 const defaults = {
   version: VERSION,
   theme: 'light' as ThemeMode,
-  palette: 'bai',
-  paletteDark: 'mo',
+  palette: 'ink',
   avatars: false,
-  contactPanel: false,
+  contactPanel: true,
   density: 'comfortable' as Density,
   fontSize: 14,
   notify: true,
@@ -68,17 +67,21 @@ const defaults = {
   trModel: '',
   trTarget: 'zh',
   signatures: {} as Record<string, string>,
-  sidebarWidth: 216,
-  listWidth: 352,
+  sidebarWidth: 256,
+  listWidth: 384,
   sidebarCollapsed: false,
 }
 
 export function load(): typeof defaults {
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}')
-    // 0.6 换了整套界面：原来的 12 套配色、栏宽和联系人栏不再沿用，其余设置不动
-    if ((saved.version ?? 1) < VERSION) for (const k of ['palette', 'sidebarWidth', 'listWidth', 'contactPanel']) delete saved[k]
-    return { ...defaults, ...saved, version: VERSION }
+    // 从 0.6.x 降回来：新界面的配色 id、栏宽和联系人栏对旧界面不适用，这几项回到旧版默认值，其余设置不动。
+    // 从 0.5.x 及更早升上来（没有 version 或 version 小于 2）的设置原样保留。
+    const fromRedesign = saved.version === REDESIGN_VERSION
+    if (fromRedesign) for (const k of ['palette', 'paletteDark', 'sidebarWidth', 'listWidth', 'contactPanel']) delete saved[k]
+    const merged = { ...defaults, ...saved, version: VERSION }
+    if (fromRedesign || saved.version !== VERSION) localStorage.setItem(KEY, JSON.stringify(merged))
+    return merged
   } catch {
     return defaults
   }
@@ -105,37 +108,22 @@ function persist(s: Settings) {
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 
-const isDark = (theme: ThemeMode) => theme === 'dark' || (theme === 'system' && media.matches)
-
-/** 现在显示的是不是深色，跟随系统时系统切换也会更新 */
-export function useDark() {
-  const theme = useSettings((s) => s.theme)
-  const system = useSyncExternalStore(
-    (f) => {
-      media.addEventListener('change', f)
-      return () => media.removeEventListener('change', f)
-    },
-    () => media.matches,
-  )
-  return theme === 'system' ? system : theme === 'dark'
-}
-
-/** 把配色和字号应用到 <html> */
-export function apply(s: Pick<Settings, 'theme' | 'palette' | 'paletteDark' | 'fontSize'>) {
-  const dark = isDark(s.theme)
-  const palette = paletteId(dark ? s.paletteDark : s.palette, dark)
+/** 把主题、密度、字号应用到 <html> */
+export function apply(s: Pick<Settings, 'theme' | 'palette' | 'density' | 'fontSize'>) {
+  const dark = s.theme === 'dark' || (s.theme === 'system' && media.matches)
   const root = document.documentElement
   // 主题变化时先关掉过渡，强制应用样式后下一帧恢复
-  const themeChanged = root.classList.contains('dark') !== dark || root.dataset.palette !== palette
-  root.dataset.palette = palette
+  const themeChanged = root.classList.contains('dark') !== dark || root.dataset.palette !== s.palette
+  root.dataset.palette = s.palette
   if (themeChanged) root.classList.add('no-transitions')
   root.classList.toggle('dark', dark)
+  applyPalette(s.palette, dark)
   if (themeChanged) {
     void root.offsetHeight
     requestAnimationFrame(() => root.classList.remove('no-transitions'))
   }
+  root.dataset.density = s.density
   root.style.setProperty('--base-font', `${s.fontSize}px`)
-  root.style.setProperty('--k', String(s.fontSize / 14))
 }
 
 export function initSettings() {
